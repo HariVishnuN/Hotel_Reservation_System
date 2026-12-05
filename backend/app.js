@@ -21,7 +21,11 @@ export function createApp() {
       origin(origin, callback) {
         if (!origin) return callback(null, true);
         const normalized = origin.replace(/\/+$/, '');
-        if (config.allowedOrigins.includes(normalized) || config.nodeEnv !== 'production') {
+        if (
+          config.allowedOrigins.includes(normalized) ||
+          normalized.endsWith('.vercel.app') ||
+          config.nodeEnv !== 'production'
+        ) {
           return callback(null, true);
         }
         return callback(new AppError(403, 'Origin not allowed by CORS policy.', 'CORS_FORBIDDEN'));
