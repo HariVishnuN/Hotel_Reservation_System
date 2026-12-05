@@ -1,0 +1,369 @@
+import { describe, it, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { PassThrough, Readable } from 'node:stream';
+
+process.env.DATA_STORE_MODE = 'emulator';
+process.env.LOCAL_STORE_PERSIST = 'false';
+
+const { createApp } = await import('../backend/app.js');
+const { LocalEmulatorStore } = await import('../backend/store/localEmulatorStore.js');
+const { resetDataStoreForTests } = await import('../backend/store/index.js');
+const { createRateLimiter } = await import('../backend/middleware/rateLimiter.js');
+const { addDaysIso, todayIsoUtc } = await import('../backend/utils/dates.js');
+
+function apiCall(app, path, { method = 'GET', body, token } = {}) {
+  return new Promise((resolve, reject) => {
+    const rawBody = body !== undefined ? Buffer.from(JSON.stringify(body), 'utf8') : null;
+    const req = new Readable({
+      read() {
+        if (rawBody) this.push(rawBody);
+        this.push(null);
+      }
+    });
+
+    const mockSocket = new PassThrough();
+    mockSocket.remoteAddress = '127.0.0.1';
+
+    req.url = path;
+    req.method = method;
+    req.headers = { host: 'localhost' };
+    if (token) req.headers.authorization = `Bearer ${token}`;
+    if (rawBody) {
+      req.headers['content-type'] = 'application/json';
+      req.headers['content-length'] = String(rawBody.length);
+    }
+    req.connection = mockSocket;
+    req.socket = mockSocket;
+
+    const res = new http.ServerResponse(req);
+    const chunks = [];
+    const origWrite = res.write.bind(res);
+    const origEnd = res.end.bind(res);
+
+    res.write = (chunk, encoding, cb) => {
+      if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
+      return origWrite(chunk, encoding, cb);
+    };
+
+    res.end = (chunk, encoding, cb) => {
+      if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
+      const text = Buffer.concat(chunks).toString('utf8');
+      let parsed = text;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+      }
+      resolve({ status: res.statusCode, headers: res.getHeaders(), body: parsed });
+      return origEnd(chunk, encoding, cb);
+    };
+
+    app.handle(req, res, (err) => {
+      if (err) reject(err);
+    });
+  });
+}
+
+async function registerVerifiedUser(app, store, { email, fullName, password = 'Password123!', role = 'guest' }) {
+  const signup = await apiCall(app, '/api/auth/signup', {
+    method: 'POST',
+    body: { email, fullName, password, role }
+  });
+  assert.equal(signup.status, 201);
+  assert.equal(signup.body.otpRequired, true);
+  assert.equal(signup.body.emulatorOtpPreview, undefined);
+  assert.equal(signup.body.delivery.delivered, true);
+
+  const otpCode = store.getLastDispatchedOtpForTest(email);
+  assert.match(otpCode, /^\d{6}$/);
+
+  const verified = await apiCall(app, '/api/auth/verify-otp', {
+    method: 'POST',
+    body: { email, token: otpCode }
+  });
+  assert.equal(verified.status, 200);
+  assert.equal(verified.body.user.role, role);
+  return verified.body.accessToken;
+}
+
+describe('AetherStay Cloud Zone Catalog, Real OTP & Retention API Suite', () => {
+  let app;
+  let store;
+
+  beforeEach(() => {
+    store = new LocalEmulatorStore({ persist: false, otpExpirySeconds: 300, otpCooldownSeconds: 30 });
+    resetDataStoreForTests(store);
+    app = createApp();
+  });
+
+  it('dispatches OTP via backend mailer without leaking code over HTTP and validates verification flow', async () => {
+    const email = 'ananya.verify@example.com';
+    const password = 'SecureStayPassword!';
+
+    const signup = await apiCall(app, '/api/auth/signup', {
+      method: 'POST',
+      body: { email, fullName: 'Ananya Rao', password, role: 'staff' }
+    });
+    assert.equal(signup.status, 201);
+    assert.equal(signup.body.otpRequired, true);
+    assert.equal(signup.body.emulatorOtpPreview, undefined);
+    assert.equal(signup.body.delivery.recipient, email);
+
+    const dispatchedOtp = store.getLastDispatchedOtpForTest(email);
+    assert.match(dispatchedOtp, /^\d{6}$/);
+
+    const loginBeforeVerify = await apiCall(app, '/api/auth/login', {
+      method: 'POST',
+      body: { email, password }
+    });
+    assert.equal(loginBeforeVerify.status, 403);
+    assert.equal(loginBeforeVerify.body.code, 'EMAIL_NOT_VERIFIED');
+
+    const wrongOtp = await apiCall(app, '/api/auth/verify-otp', {
+      method: 'POST',
+      body: { email, token: dispatchedOtp === '000000' ? '111111' : '000000' }
+    });
+    assert.equal(wrongOtp.status, 400);
+    assert.equal(wrongOtp.body.code, 'INVALID_OTP');
+
+    const cooldownHit = await apiCall(app, '/api/auth/resend-otp', {
+      method: 'POST',
+      body: { email }
+    });
+    assert.equal(cooldownHit.status, 429);
+    assert.equal(cooldownHit.body.code, 'OTP_RESEND_COOLDOWN');
+
+    const verified = await apiCall(app, '/api/auth/verify-otp', {
+      method: 'POST',
+      body: { email, token: dispatchedOtp }
+    });
+    assert.equal(verified.status, 200);
+    assert.equal(verified.body.user.role, 'staff');
+    assert.ok(verified.body.accessToken);
+
+    const loginAfterVerify = await apiCall(app, '/api/auth/login', {
+      method: 'POST',
+      body: { email, password }
+    });
+    assert.equal(loginAfterVerify.status, 200);
+    assert.equal(loginAfterVerify.body.user.email, email);
+
+    store = new LocalEmulatorStore({ persist: false, otpExpirySeconds: 300, otpCooldownSeconds: 0 });
+    resetDataStoreForTests(store);
+    const emailOtpUser = 'otplogin.user@example.com';
+    await registerVerifiedUser(app, store, { email: emailOtpUser, fullName: 'OTP Login User', role: 'guest' });
+    const reqOtp = await apiCall(app, '/api/auth/login-otp', {
+      method: 'POST',
+      body: { email: emailOtpUser }
+    });
+    assert.equal(reqOtp.status, 200);
+    assert.equal(reqOtp.body.otpRequired, true);
+    const loginOtpCode = store.getLastDispatchedOtpForTest(emailOtpUser);
+    const verifiedLogin = await apiCall(app, '/api/auth/verify-otp', {
+      method: 'POST',
+      body: { email: emailOtpUser, token: loginOtpCode, purpose: 'login' }
+    });
+    assert.equal(verifiedLogin.status, 200);
+    assert.equal(verifiedLogin.body.user.email, emailOtpUser);
+
+    const health = await apiCall(app, '/api/health');
+    assert.equal(health.status, 200);
+    assert.ok(health.body.region);
+    assert.ok(health.body.mongodb.cluster);
+    assert.ok(health.body.supabase.host);
+  });
+
+  it('rejects expired OTP codes and dispatches fresh code on resend after cooldown', async () => {
+    const expiredStore = new LocalEmulatorStore({ persist: false, otpExpirySeconds: -1, otpCooldownSeconds: 0 });
+    resetDataStoreForTests(expiredStore);
+    const email = 'expired.user@example.com';
+    await apiCall(app, '/api/auth/signup', {
+      method: 'POST',
+      body: { email, fullName: 'Expired Test', password: 'Password123!', role: 'guest' }
+    });
+    const code = expiredStore.getLastDispatchedOtpForTest(email);
+    const expiredAttempt = await apiCall(app, '/api/auth/verify-otp', {
+      method: 'POST',
+      body: { email, token: code }
+    });
+    assert.equal(expiredAttempt.status, 400);
+    assert.equal(expiredAttempt.body.code, 'OTP_EXPIRED');
+
+    const resendStore = new LocalEmulatorStore({ persist: false, otpExpirySeconds: 300, otpCooldownSeconds: 0 });
+    resetDataStoreForTests(resendStore);
+    await apiCall(app, '/api/auth/signup', {
+      method: 'POST',
+      body: { email: 'resend.user@example.com', fullName: 'Resend User', password: 'Password123!', role: 'guest' }
+    });
+    const resent = await apiCall(app, '/api/auth/resend-otp', {
+      method: 'POST',
+      body: { email: 'resend.user@example.com' }
+    });
+    assert.equal(resent.status, 200);
+    assert.equal(resent.body.delivery.delivered, true);
+    assert.match(resendStore.getLastDispatchedOtpForTest('resend.user@example.com'), /^\d{6}$/);
+  });
+
+  it('loads hotels, inns, and heritage stays with bookedRanges, zone, category, and city/area filters', async () => {
+    const guestToken = await registerVerifiedUser(app, store, {
+      email: 'guest.zone@example.com',
+      fullName: 'Guest Zone',
+      role: 'guest'
+    });
+
+    const checkIn = addDaysIso(todayIsoUtc(), 10);
+    const checkOut = addDaysIso(todayIsoUtc(), 13);
+
+    const allRooms = await apiCall(app, `/api/rooms?checkIn=${checkIn}&checkOut=${checkOut}`, { token: guestToken });
+    assert.equal(allRooms.status, 200);
+    assert.equal(allRooms.body.rooms.length, 27);
+    const sample = allRooms.body.rooms[0];
+    for (const field of [
+      'hotelId',
+      'hotelName',
+      'stayCategory',
+      'zone',
+      'city',
+      'area',
+      'landmark',
+      'roomId',
+      'roomType',
+      'roomCapacity',
+      'pricesPerNight',
+      'effectivePricePerNight',
+      'roomStatus',
+      'facilities',
+      'bookedRanges'
+    ]) {
+      assert.ok(sample[field] !== undefined, `Missing field: ${field}`);
+    }
+
+    const innsOnly = await apiCall(app, '/api/rooms?stayCategory=Inn', { token: guestToken });
+    assert.equal(innsOnly.status, 200);
+    assert.equal(innsOnly.body.rooms.length, 9);
+    assert.ok(innsOnly.body.rooms.every((r) => r.stayCategory === 'Inn'));
+
+    const heritageOnly = await apiCall(app, '/api/rooms?stayCategory=Heritage+Hotel', { token: guestToken });
+    assert.equal(heritageOnly.status, 200);
+    assert.equal(heritageOnly.body.rooms.length, 6);
+
+    const chennaiRooms = await apiCall(
+      app,
+      `/api/rooms?zone=South+Zone&cityArea=OMR&checkIn=${checkIn}&checkOut=${checkOut}&minCapacity=`,
+      { token: guestToken }
+    );
+    assert.equal(chennaiRooms.status, 200);
+    assert.ok(chennaiRooms.body.rooms.length >= 3);
+    assert.equal(chennaiRooms.body.rooms[0].hotelId, 'INN-CHN-02');
+    assert.equal(chennaiRooms.body.rooms[0].city, 'Chennai');
+
+    const mysuruRooms = await apiCall(app, '/api/rooms?search=Ooty', { token: guestToken });
+    assert.equal(mysuruRooms.status, 200);
+    assert.ok(mysuruRooms.body.rooms.length >= 3);
+    assert.equal(mysuruRooms.body.rooms[0].hotelId, 'INN-OTY-05');
+  });
+
+  it('synchronizes bookedRanges on booking, checkout/cancel, and supports saved stays & loyalty perks', async () => {
+    const guestToken = await registerVerifiedUser(app, store, {
+      email: 'repeat.guest@example.com',
+      fullName: 'Repeat Guest',
+      role: 'guest'
+    });
+    const adminToken = await registerVerifiedUser(app, store, {
+      email: 'admin.alerts@example.com',
+      fullName: 'Admin Alerts',
+      role: 'admin'
+    });
+
+    const saveRes = await apiCall(app, '/api/saved-stays', {
+      method: 'POST',
+      token: guestToken,
+      body: {
+        hotelId: 'HTL-CHN-01',
+        roomId: 'RM-204',
+        targetMaxPrice: 130,
+        alertOnPriceDrop: true,
+        alertOnAvailable: true
+      }
+    });
+    assert.equal(saveRes.status, 201);
+
+    const priceDrop = await apiCall(app, '/api/rooms/HTL-CHN-01/RM-204', {
+      method: 'PATCH',
+      token: adminToken,
+      body: { pricePerNight: 120 }
+    });
+    assert.equal(priceDrop.status, 200);
+    assert.equal(priceDrop.body.room.pricesPerNight, 120);
+
+    const savedList = await apiCall(app, '/api/saved-stays', { token: guestToken });
+    assert.equal(savedList.status, 200);
+    assert.equal(savedList.body.savedStays.length, 1);
+    assert.ok(savedList.body.savedStays[0].lastAlertMessage.includes('120'));
+
+    const checkInDate = addDaysIso(todayIsoUtc(), 20);
+    const checkOutDate = addDaysIso(todayIsoUtc(), 23);
+
+    const [resA, resB] = await Promise.all([
+      apiCall(app, '/api/reservations', {
+        method: 'POST',
+        token: guestToken,
+        body: { hotelId: 'HTL-BLR-01', roomId: 'RM-102', checkInDate, checkOutDate, guestsCount: 2 }
+      }),
+      apiCall(app, '/api/reservations', {
+        method: 'POST',
+        token: guestToken,
+        body: { hotelId: 'HTL-BLR-01', roomId: 'RM-102', checkInDate, checkOutDate, guestsCount: 2 }
+      })
+    ]);
+    assert.deepEqual([resA.status, resB.status].sort(), [201, 409]);
+
+    const roomsAfterBook = await apiCall(
+      app,
+      `/api/rooms?hotelId=HTL-BLR-01&checkIn=${checkInDate}&checkOut=${checkOutDate}`,
+      { token: guestToken }
+    );
+    const rm102 = roomsAfterBook.body.rooms.find((r) => r.roomId === 'RM-102');
+    assert.equal(rm102.isAvailableForDates, false);
+    assert.equal(rm102.bookedRanges.length, 1);
+
+    const winner = resA.status === 201 ? resA.body.reservation : resB.body.reservation;
+    await apiCall(app, `/api/reservations/${winner.reservationId}/check-in`, { method: 'PATCH', token: adminToken });
+    await apiCall(app, `/api/reservations/${winner.reservationId}/check-out`, { method: 'PATCH', token: adminToken });
+
+    const roomsAfterCheckout = await apiCall(
+      app,
+      `/api/rooms?hotelId=HTL-BLR-01&checkIn=${checkInDate}&checkOut=${checkOutDate}`,
+      { token: guestToken }
+    );
+    const rm102Free = roomsAfterCheckout.body.rooms.find((r) => r.roomId === 'RM-102');
+    assert.equal(rm102Free.isAvailableForDates, true);
+    assert.equal(rm102Free.bookedRanges.length, 0);
+
+    const me = await apiCall(app, '/api/auth/me', { token: guestToken });
+    assert.equal(me.status, 200);
+    assert.ok(me.body.loyalty.points >= 250);
+    assert.equal(me.body.loyalty.completedStays, 1);
+  });
+
+  it('throttles excessive requests with HTTP 429 and Retry-After header', async () => {
+    const limiter = createRateLimiter({ keyPrefix: 'test-throttle-3', maxRequests: 2, windowMs: 60000 });
+    const statuses = [];
+    for (let i = 0; i < 3; i += 1) {
+      let status = 200;
+      const headers = {};
+      const req = { headers: {}, ip: '10.0.0.15' };
+      const res = {
+        setHeader(k, v) { headers[k] = v; },
+        status(code) { status = code; return this; },
+        json() { return this; }
+      };
+      limiter(req, res, () => {});
+      statuses.push({ status, hasRetryAfter: Boolean(headers['Retry-After']) });
+    }
+    assert.equal(statuses[0].status, 200);
+    assert.equal(statuses[1].status, 200);
+    assert.equal(statuses[2].status, 429);
+    assert.equal(statuses[2].hasRetryAfter, true);
+  });
+});
