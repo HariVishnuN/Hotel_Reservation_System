@@ -200,7 +200,7 @@ export function BookingsPage({
       <Breadcrumbs items={[{ label: 'My Stays, Digital Passes & Perks' }]} />
 
       {loyalty && (
-        <div className="card panel-card" style={{ background: 'linear-gradient(125deg, #ffffff 0%, #f0fdfa 60%, #f0f9ff 100%)' }}>
+        <div className="card spotlight-card panel-card" style={{ background: 'linear-gradient(125deg, rgba(255,255,255,0.92) 0%, rgba(204,251,241,0.42) 55%, rgba(237,233,254,0.42) 100%)' }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '16px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
               <div className="brand-mark">
@@ -265,7 +265,7 @@ export function BookingsPage({
               return (
                 <div
                   key={res.reservationId}
-                  className="luxury-card-hover"
+                  className="luxury-card-hover spotlight-card"
                   style={{
                     border: '1px solid var(--border-light)',
                     borderRadius: '18px',
@@ -468,7 +468,7 @@ export function BookingsPage({
                 return (
                   <div
                     key={entry.waitlistId}
-                    className={isPromoted ? 'shimmer-foil' : ''}
+                    className={isPromoted ? 'shimmer-foil spotlight-card' : 'spotlight-card'}
                     style={{
                       border: isPromoted ? '1px solid #5eead4' : '1px solid var(--border-light)',
                       borderRadius: '14px',

@@ -182,7 +182,7 @@ export function AnalyticsPage({ hotels, onDataMutated }) {
       ) : analytics && (
         <>
           <div className="kpi-grid">
-            <div className="card kpi-card stagger-card" style={{ '--stagger-idx': 0 }}>
+            <div className="card spotlight-card kpi-card stagger-reveal" style={{ '--stagger-index': 0 }}>
               <div className="kpi-label">
                 <span>Network Occupancy</span>
                 <TrendingUp size={15} color="#0d9488" />
@@ -196,7 +196,7 @@ export function AnalyticsPage({ hotels, onDataMutated }) {
               </div>
             </div>
 
-            <div className="card kpi-card stagger-card" style={{ '--stagger-idx': 1 }}>
+            <div className="card spotlight-card kpi-card stagger-reveal" style={{ '--stagger-index': 1 }}>
               <div className="kpi-label">
                 <span>Total Revenue</span>
                 <BarChart3 size={15} color="#0284c7" />
@@ -213,7 +213,7 @@ export function AnalyticsPage({ hotels, onDataMutated }) {
               </div>
             </div>
 
-            <div className="card kpi-card stagger-card" style={{ '--stagger-idx': 2 }}>
+            <div className="card spotlight-card kpi-card stagger-reveal" style={{ '--stagger-index': 2 }}>
               <div className="kpi-label">
                 <span>ADR / RevPAR</span>
                 <BedDouble size={15} color="#0d9488" />
@@ -227,7 +227,7 @@ export function AnalyticsPage({ hotels, onDataMutated }) {
               <div className="kpi-sub">Average Daily Rate & Revenue Per Available Room</div>
             </div>
 
-            <div className="card kpi-card stagger-card" style={{ '--stagger-idx': 3 }}>
+            <div className="card spotlight-card kpi-card stagger-reveal" style={{ '--stagger-index': 3 }}>
               <div className="kpi-label">
                 <span>Cloud Gateway Latency</span>
                 <Activity size={15} color="#0284c7" />

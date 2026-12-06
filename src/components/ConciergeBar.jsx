@@ -19,11 +19,39 @@ const QUICK_PROMPTS = [
   'Luxury coastal suite in Mumbai under $300'
 ];
 
+function MatchScoreRing({ score }) {
+  const safeScore = Math.min(100, Math.max(0, Number(score || 0)));
+  const radius = 9;
+  const circumference = 2 * Math.PI * radius;
+  const dashOffset = circumference * (1 - safeScore / 100);
+  return (
+    <span className="concierge-score-ring">
+      <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r={radius} fill="none" stroke="rgba(15, 118, 110, 0.16)" strokeWidth="2.8" />
+        <circle
+          cx="12"
+          cy="12"
+          r={radius}
+          fill="none"
+          stroke="#0f766e"
+          strokeWidth="2.8"
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={dashOffset}
+          transform="rotate(-90 12 12)"
+        />
+      </svg>
+      <span>{safeScore}% Match</span>
+    </span>
+  );
+}
+
 export function ConciergeBar({ checkIn, checkOut, guests, onSelectRecommendation }) {
   const { addToast } = useToast();
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
+  const [revealKey, setRevealKey] = useState(0);
 
   const runSearch = async (promptText) => {
     const clean = promptText.trim();
@@ -42,6 +70,7 @@ export function ConciergeBar({ checkIn, checkOut, guests, onSelectRecommendation
         }
       });
       setResult(res);
+      setRevealKey((prev) => prev + 1);
     } catch (err) {
       addToast(err.message, { type: 'error', title: 'Concierge Search Failed' });
     } finally {
@@ -55,9 +84,9 @@ export function ConciergeBar({ checkIn, checkOut, guests, onSelectRecommendation
   };
 
   return (
-    <section className="glass-panel concierge-bar-wrap" aria-label="AI Stay Concierge">
+    <section className="glass-panel spotlight-card concierge-bar-wrap" aria-label="AI Stay Concierge">
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <span className="match-score-pill">
             <Wand2 size={13} />
             <span>AI STAY CONCIERGE</span>
@@ -124,21 +153,21 @@ export function ConciergeBar({ checkIn, checkOut, guests, onSelectRecommendation
       )}
 
       {!loading && result && (
-        <div style={{ marginTop: '14px' }}>
+        <div style={{ marginTop: '14px' }} key={revealKey}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
             <span>Top {result.recommendations.length} ranked for:</span>
             {result.parsedIntent?.locations?.map((loc) => (
-              <span key={loc} className="facility-pill" style={{ background: '#e6f4f1', color: '#0f766e' }}>
+              <span key={loc} className="facility-pill" style={{ background: 'var(--aura-mint)', color: '#0f766e' }}>
                 {loc}
               </span>
             ))}
             {result.parsedIntent?.vibes?.map((vibe) => (
-              <span key={vibe} className="facility-pill" style={{ background: '#f0f9ff', color: '#0369a1' }}>
+              <span key={vibe} className="facility-pill" style={{ background: 'var(--aura-lavender)', color: '#5b21b6' }}>
                 {vibe}
               </span>
             ))}
             {result.parsedIntent?.budget && (
-              <span className="facility-pill" style={{ background: '#fdf6ec', color: '#b45309' }}>
+              <span className="facility-pill" style={{ background: 'var(--aura-peach)', color: '#9a3412' }}>
                 {result.parsedIntent.budget}
               </span>
             )}
@@ -148,7 +177,7 @@ export function ConciergeBar({ checkIn, checkOut, guests, onSelectRecommendation
             {result.recommendations.map((rec, idx) => (
               <article
                 key={`${rec.hotelId}-${rec.roomId}`}
-                className="concierge-card luxury-card-hover stagger-reveal"
+                className="concierge-card glass-panel spotlight-card luxury-card-hover stagger-reveal"
                 style={{ '--stagger-index': idx }}
               >
                 <div style={{ position: 'relative', borderRadius: '12px', overflow: 'hidden' }} className="aspect-16-10">
@@ -160,7 +189,7 @@ export function ConciergeBar({ checkIn, checkOut, guests, onSelectRecommendation
                     style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                   />
                   <div className="media-overlay-badge">
-                    <span className="match-score-pill">{rec.matchScore}/100 Match</span>
+                    <MatchScoreRing score={rec.matchScore} />
                     <span className={`status-badge ${rec.available ? 'status-available' : 'status-reserved'}`}>
                       {rec.available ? 'Instant' : 'Limited'}
                     </span>
@@ -178,13 +207,26 @@ export function ConciergeBar({ checkIn, checkOut, guests, onSelectRecommendation
                   </div>
                 </div>
 
-                <div className="facilities-list">
-                  {(rec.matchReasons || []).map((reason) => (
-                    <span key={reason} className="facility-pill" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                      <CheckCircle2 size={10} color="#0f766e" />
-                      <span>{reason}</span>
-                    </span>
-                  ))}
+                <div className="why-match-bar">
+                  <span className="why-match-label">Why this matches</span>
+                  <div className="facilities-list">
+                    {(rec.matchReasons || []).map((reason) => (
+                      <span
+                        key={reason}
+                        className="facility-pill"
+                        style={{
+                          background: 'rgba(255, 255, 255, 0.88)',
+                          border: '1px solid rgba(15, 118, 110, 0.14)',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px'
+                        }}
+                      >
+                        <CheckCircle2 size={10} color="#0f766e" />
+                        <span>{reason}</span>
+                      </span>
+                    ))}
+                  </div>
                 </div>
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: '8px', borderTop: '1px dashed var(--border-light)' }}>

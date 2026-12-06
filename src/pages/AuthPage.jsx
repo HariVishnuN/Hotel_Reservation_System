@@ -312,7 +312,7 @@ export function AuthPage({ onAuthenticated }) {
         </aside>
 
         <main className="auth-panel-wrap">
-          <div className="card glass-panel auth-card">
+          <div className="card glass-panel spotlight-card auth-card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', marginBottom: '18px', flexWrap: 'wrap' }}>
               <div>
                 <h2 style={{ fontSize: '1.4rem' }}>

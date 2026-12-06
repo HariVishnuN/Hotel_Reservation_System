@@ -1,13 +1,21 @@
 :root {
-  --bg-canvas: #faf9f6;
-  --bg-alabaster: #faf9f6;
+  --bg-canvas: #fbfbfd;
+  --bg-alabaster: #fbfbfd;
   --bg-surface: #ffffff;
-  --bg-subtle: #f3f1eb;
-  --bg-teal-soft: #e6f4f1;
+  --bg-surface-glass: rgba(255, 255, 255, 0.84);
+  --bg-subtle: #f4f4f8;
+
+  --aura-mint: #ccfbf1;
+  --aura-sky: #e0f2fe;
+  --aura-peach: #ffedd5;
+  --aura-lavender: #ede9fe;
+
+  --bg-teal-soft: #ecfdf8;
   --bg-sky-soft: #f0f9ff;
-  --bg-amber-soft: #fdf6ec;
+  --bg-amber-soft: #fff7ed;
   --bg-rose-soft: #fff1f2;
   --bg-emerald-soft: #ecfdf5;
+  --bg-lavender-soft: #f5f3ff;
 
   --text-primary: #0f172a;
   --text-secondary: #334155;
@@ -20,18 +28,20 @@
   --accent-sky: #0284c7;
   --accent-sky-hover: #0369a1;
   --accent-sky-border: #bae6fd;
+  --accent-lavender: #7c3aed;
+  --accent-lavender-border: #ddd6fe;
 
   --status-success: #059669;
   --status-warning: #d97706;
   --status-danger: #e11d48;
 
-  --border-light: rgba(15, 23, 42, 0.08);
-  --border-medium: rgba(15, 23, 42, 0.14);
+  --border-light: rgba(15, 23, 42, 0.07);
+  --border-medium: rgba(15, 23, 42, 0.13);
 
   --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-sm: 0 8px 24px -12px rgba(15, 23, 42, 0.07);
-  --shadow-md: 0 20px 45px -18px rgba(15, 23, 42, 0.09);
-  --shadow-lg: 0 28px 60px -20px rgba(15, 23, 42, 0.14);
+  --shadow-sm: 0 10px 26px -14px rgba(15, 23, 42, 0.08), 0 4px 14px -8px rgba(14, 165, 233, 0.08);
+  --shadow-md: 0 22px 48px -18px rgba(15, 23, 42, 0.11), 0 10px 26px -12px rgba(15, 118, 110, 0.1);
+  --shadow-lg: 0 30px 64px -20px rgba(15, 23, 42, 0.16), 0 12px 30px -14px rgba(124, 58, 237, 0.1);
 
   --radius-sm: 8px;
   --radius-md: 12px;
@@ -39,8 +49,9 @@
   --radius-xl: 24px;
   --radius-pill: 999px;
 
-  --transition-fast: 180ms cubic-bezier(0.22, 1, 0.36, 1);
-  --transition-smooth: 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  --transition-fast: 190ms cubic-bezier(0.22, 1, 0.36, 1);
+  --transition-smooth: 340ms cubic-bezier(0.22, 1, 0.36, 1);
+  --transition-spring: 360ms cubic-bezier(0.34, 1.56, 0.64, 1);
 
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-display: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;

@@ -3,6 +3,7 @@ import { AuthProvider, useAuth } from './context/AuthContext.jsx';
 import { ToastProvider, useToast } from './context/ToastContext.jsx';
 import { RouterProvider, useRouter } from './router/RouterContext.jsx';
 import { apiRequest } from './services/apiClient.js';
+import { mountKineticCursorEffects } from './utils/interactiveEffects.js';
 import { Navbar } from './components/Navbar.jsx';
 import { AuthPage } from './pages/AuthPage.jsx';
 import { DashboardPage } from './pages/DashboardPage.jsx';
@@ -131,6 +132,10 @@ function AppContent() {
       setStaysLoading(false);
     }
   }, [user, addToast]);
+
+  useEffect(() => {
+    return mountKineticCursorEffects();
+  }, []);
 
   useEffect(() => {
     if (!authLoading && !user && pathname !== '/auth') {
@@ -306,6 +311,12 @@ function AppContent() {
 export default function App() {
   return (
     <RouterProvider>
+      <div className="pastel-aura-stage" aria-hidden="true">
+        <div className="aura-blob aura-blob-mint" />
+        <div className="aura-blob aura-blob-sky" />
+        <div className="aura-blob aura-blob-peach" />
+        <div className="aura-blob aura-blob-lavender" />
+      </div>
       <ToastProvider>
         <AuthProvider>
           <AppContent />

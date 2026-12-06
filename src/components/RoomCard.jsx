@@ -33,7 +33,7 @@ export function RoomCard({
 
   return (
     <article
-      className="card glass-panel luxury-card-hover room-card stagger-reveal"
+      className="card glass-panel spotlight-card luxury-card-hover room-card stagger-reveal"
       style={{ '--stagger-index': Math.min(index, 12) }}
     >
       <div className="room-photo-wrap aspect-16-10">

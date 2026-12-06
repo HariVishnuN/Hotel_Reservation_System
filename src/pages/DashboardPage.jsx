@@ -157,7 +157,9 @@ export function DashboardPage({
           onSelectRecommendation?.({
             hotelId: rec.hotelId,
             roomId: rec.roomId,
-            guestsCount: Number(quickGuests || 2)
+            guestsCount: Number(quickGuests || 2),
+            checkIn: quickCheckIn,
+            checkOut: quickCheckOut
           })
         }
       />
@@ -274,7 +276,7 @@ export function DashboardPage({
         <KpiSkeletonGrid count={4} />
       ) : (
         <div className="kpi-grid">
-          <div className="card kpi-card stagger-card" style={{ '--stagger-idx': 0 }}>
+          <div className="card spotlight-card kpi-card stagger-reveal" style={{ '--stagger-index': 0 }}>
             <div className="kpi-label">
               <span>Properties Online</span>
               <Building2 size={15} color="#0d9488" />
@@ -285,7 +287,7 @@ export function DashboardPage({
             <div className="kpi-sub">Hotels, Inns & Heritage Hotels</div>
           </div>
 
-          <div className="card kpi-card stagger-card" style={{ '--stagger-idx': 1 }}>
+          <div className="card spotlight-card kpi-card stagger-reveal" style={{ '--stagger-index': 1 }}>
             <div className="kpi-label">
               <span>Available Rooms</span>
               <BedDouble size={15} color="#0284c7" />
@@ -297,7 +299,7 @@ export function DashboardPage({
             <div className="kpi-sub">Real-time MongoDB inventory</div>
           </div>
 
-          <div className="card kpi-card stagger-card" style={{ '--stagger-idx': 2 }}>
+          <div className="card spotlight-card kpi-card stagger-reveal" style={{ '--stagger-index': 2 }}>
             <div className="kpi-label">
               <span>Live Occupancy</span>
               <TrendingUp size={15} color="#0d9488" />
@@ -308,7 +310,7 @@ export function DashboardPage({
             <div className="kpi-sub">Feeds dynamic demand pricing</div>
           </div>
 
-          <div className="card kpi-card stagger-card" style={{ '--stagger-idx': 3 }}>
+          <div className="card spotlight-card kpi-card stagger-reveal" style={{ '--stagger-index': 3 }}>
             <div className="kpi-label">
               <span>Active Bookings</span>
               <CalendarCheck2 size={15} color="#0284c7" />
@@ -326,7 +328,7 @@ export function DashboardPage({
       {(loyalty || (savedStays && savedStays.length > 0)) && (
         <div className="console-grid" style={{ marginBottom: '24px' }}>
           {loyalty && (
-            <div className="card panel-card" style={{ background: 'linear-gradient(135deg, #ffffff 0%, #f0fdfa 100%)' }}>
+            <div className="card glass-panel spotlight-card panel-card" style={{ background: 'linear-gradient(135deg, rgba(255,255,255,0.9) 0%, rgba(204,251,241,0.45) 100%)' }}>
               <div className="panel-title">
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <Award size={18} color="#0d9488" />
@@ -354,7 +356,7 @@ export function DashboardPage({
             </div>
           )}
 
-          <div className="card panel-card" style={{ background: 'linear-gradient(135deg, #ffffff 0%, #f0f9ff 100%)' }}>
+          <div className="card glass-panel spotlight-card panel-card" style={{ background: 'linear-gradient(135deg, rgba(255,255,255,0.9) 0%, rgba(224,242,254,0.45) 55%, rgba(237,233,254,0.35) 100%)' }}>
             <div className="panel-title">
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <Heart size={17} color="#e11d48" />
@@ -431,7 +433,7 @@ export function DashboardPage({
           return (
             <article
               key={hotel.hotelId}
-              className="card glass-panel luxury-card-hover property-hub-card stagger-reveal"
+              className="card glass-panel spotlight-card luxury-card-hover property-hub-card stagger-reveal"
               style={{ '--stagger-index': idx }}
             >
               <div className="property-hub-media aspect-16-10">

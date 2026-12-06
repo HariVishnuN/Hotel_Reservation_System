@@ -123,13 +123,14 @@ export function ExpressPassModal({ reservation, onClose, onUpdated, onDownloadPa
           </button>
         </div>
 
-        <div className="boarding-pass-shell">
+        <div className="boarding-pass-shell spotlight-card">
+          <div className="boarding-pass-iridescent" />
           <div className="boarding-pass-header shimmer-foil">
             <div>
-              <div style={{ fontSize: '0.72rem', fontWeight: 700, opacity: 0.9, letterSpacing: '0.08em' }}>
+              <div style={{ fontSize: '0.72rem', fontWeight: 700, opacity: 0.92, letterSpacing: '0.08em' }}>
                 AETHERSTAY EXPRESS BOARDING PASS
               </div>
-              <div className="mono" style={{ fontSize: '1.42rem', fontWeight: 700, marginTop: '4px' }}>
+              <div className="mono" style={{ fontSize: '1.46rem', fontWeight: 700, marginTop: '4px' }}>
                 {passInfo.code}
               </div>
               <div style={{ fontSize: '0.78rem', opacity: 0.9, marginTop: '2px' }}>
@@ -137,7 +138,9 @@ export function ExpressPassModal({ reservation, onClose, onUpdated, onDownloadPa
               </div>
             </div>
 
-            <QrVectorBadge value={`${reservation.reservationId}:${passInfo.code}`} />
+            <div className="boarding-qr-box">
+              <QrVectorBadge value={`${reservation.reservationId}:${passInfo.code}`} />
+            </div>
           </div>
 
           <div style={{ padding: '18px 22px 10px', display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
