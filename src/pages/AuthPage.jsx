@@ -40,10 +40,12 @@ const ROLE_OPTIONS = [
 ];
 
 const DELIVERY_LABELS = {
+  gmail_https_relay: 'AetherStay Cloud Gmail Relay',
+  brevo_api: 'Brevo Cloud Mailer',
   smtp_nodemailer: 'SMTP Mail Server',
   resend_api: 'Resend Cloud Mailer',
   mailer_webhook: 'Email Webhook Hook',
-  supabase_auth_mailer: 'Supabase Auth Email OTP',
+  supabase_auth_mailer: 'AetherStay Cloud Gmail Relay',
   local_gateway_outbox: 'Local Gateway Outbox'
 };
 
@@ -87,7 +89,7 @@ export function AuthPage({ onAuthenticated }) {
     setDeliveryInfo(
       res.delivery || {
         delivered: true,
-        channel: cloudMode === 'cloud' ? 'supabase_auth_mailer' : 'local_gateway_outbox',
+        channel: cloudMode === 'cloud' ? 'gmail_https_relay' : 'local_gateway_outbox',
         recipient: email.trim()
       }
     );
@@ -196,7 +198,7 @@ export function AuthPage({ onAuthenticated }) {
       setDeliveryInfo(
         res.delivery || {
           delivered: true,
-          channel: cloudMode === 'cloud' ? 'supabase_auth_mailer' : 'local_gateway_outbox',
+          channel: cloudMode === 'cloud' ? 'gmail_https_relay' : 'local_gateway_outbox',
           recipient: email.trim()
         }
       );
@@ -271,7 +273,7 @@ export function AuthPage({ onAuthenticated }) {
             <div className="auth-showcase-content">
               <span className="auth-chip">
                 <Sparkles size={13} />
-                <span>Supabase Auth Email OTP • MongoDB Atlas Inventory</span>
+                <span>AetherStay Cloud Gmail Relay • MongoDB Atlas Inventory</span>
               </span>
               <h1>Curated Stays Across India, Backed by Cloud Precision.</h1>
               <p>
@@ -322,7 +324,7 @@ export function AuthPage({ onAuthenticated }) {
                 </h2>
                 <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)', marginTop: '3px' }}>
                   {cloudMode === 'cloud'
-                    ? 'Secured by Supabase Auth Email OTP'
+                    ? 'Secured by AetherStay Cloud Gmail Relay'
                     : 'Cloud Gateway OTP Mailer active'}
                 </p>
               </div>
@@ -382,7 +384,7 @@ export function AuthPage({ onAuthenticated }) {
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px', fontSize: '0.77rem', color: 'var(--text-secondary)' }}>
                     <span>
-                      Provider: <strong>{DELIVERY_LABELS[deliveryInfo?.channel] || 'Supabase Auth Email OTP'}</strong>
+                      Provider: <strong>{DELIVERY_LABELS[deliveryInfo?.channel] || 'AetherStay Cloud Gmail Relay'}</strong>
                     </span>
                     <span>
                       {expiryLeft > 0 ? (
