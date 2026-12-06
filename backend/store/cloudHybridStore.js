@@ -4,6 +4,7 @@ import { MongoClient } from 'mongodb';
 import { config } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
 import { withRoomLock } from '../utils/lockManager.js';
+import { dispatchOtpEmail } from '../services/otpMailer.js';
 import { dispatchWaitlistWebhook } from '../services/waitlistNotifier.js';
 import { datesOverlap } from '../utils/dates.js';
 
@@ -83,6 +84,7 @@ export class CloudHybridStore {
       serverSelectionTimeoutMS: 5000
     });
     this.mongoConnectPromise = null;
+    this.pendingOtps = new Map();
   }
 
   async getRoomsCollection() {
@@ -657,121 +659,292 @@ export class CloudHybridStore {
     }));
   }
 
-  async signupCloudUser({ email, password, fullName, role = 'guest' }) {
-    const { data, error } = await this.supabaseAnon.auth.signUp({
-      email,
+  normalizeEmail(email) {
+    return String(email || '').trim().toLowerCase();
+  }
+
+  async findCloudAccountByEmail(email) {
+    const normalizedEmail = this.normalizeEmail(email);
+    const { data: profile } = await this.supabaseAdmin
+      .from('profiles')
+      .select('id, email, full_name, role')
+      .ilike('email', normalizedEmail)
+      .maybeSingle();
+
+    let authUser = null;
+    let page = 1;
+    while (!authUser) {
+      const { data: listData, error: listError } = await this.supabaseAdmin.auth.admin.listUsers({
+        page,
+        perPage: 1000
+      });
+      if (listError) {
+        throw new AppError(500, listError.message || 'Unable to query Supabase users.', 'SUPABASE_AUTH_ERROR');
+      }
+      const users = listData?.users || [];
+      authUser = users.find((u) => this.normalizeEmail(u.email) === normalizedEmail) || null;
+      if (authUser || users.length < 1000) break;
+      page += 1;
+    }
+
+    if (!authUser && profile?.id) {
+      const { data: userLookup } = await this.supabaseAdmin.auth.admin.getUserById(profile.id);
+      authUser = userLookup?.user || null;
+    }
+
+    const isConfirmed = Boolean(authUser?.email_confirmed_at || authUser?.confirmed_at);
+    return { normalizedEmail, profile: profile || null, authUser, isConfirmed };
+  }
+
+  async issueAndSendCloudOtp({ email, userId, purpose, password = null, fullName, role = 'guest' }) {
+    const normalizedEmail = this.normalizeEmail(email);
+    const code = String(crypto.randomInt(100000, 1000000));
+    const now = Date.now();
+    this.pendingOtps.set(normalizedEmail, {
+      userId,
+      code,
+      purpose,
       password,
-      options: { data: { full_name: fullName, role } }
+      fullName,
+      role,
+      expiresAt: now + config.otp.expirySeconds * 1000,
+      resendAvailableAt: now + config.otp.resendCooldownSeconds * 1000,
+      attempts: 0
     });
-    if (error) throw new AppError(400, error.message, 'SIGNUP_FAILED');
-    if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+
+    const delivery = await dispatchOtpEmail({
+      email: normalizedEmail,
+      fullName,
+      otpCode: code,
+      role,
+      expiresInSeconds: config.otp.expirySeconds
+    });
+
+    if (!delivery.delivered) {
+      this.pendingOtps.delete(normalizedEmail);
+      throw new AppError(502, delivery.error || 'Failed to send OTP email.', 'OTP_DELIVERY_FAILED');
+    }
+
+    return delivery;
+  }
+
+  async signupCloudUser({ email, password, fullName, role = 'guest' }) {
+    const { normalizedEmail, profile, authUser, isConfirmed } = await this.findCloudAccountByEmail(email);
+    if (isConfirmed) {
       throw new AppError(409, 'An account with this email already exists. Please sign in.', 'EMAIL_EXISTS');
     }
+
+    let userId = authUser?.id || profile?.id || null;
+    if (userId) {
+      const { error: updateError } = await this.supabaseAdmin.auth.admin.updateUserById(userId, {
+        email_confirm: false,
+        password,
+        user_metadata: { full_name: fullName, role }
+      });
+      if (updateError) {
+        throw new AppError(400, updateError.message || 'Unable to prepare signup account.', 'SIGNUP_FAILED');
+      }
+    } else {
+      const { data: created, error: createError } = await this.supabaseAdmin.auth.admin.createUser({
+        email: normalizedEmail,
+        password,
+        email_confirm: false,
+        user_metadata: { full_name: fullName, role }
+      });
+      if (createError || !created?.user) {
+        throw new AppError(400, createError?.message || 'Unable to create account.', 'SIGNUP_FAILED');
+      }
+      userId = created.user.id;
+    }
+
+    const delivery = await this.issueAndSendCloudOtp({
+      email: normalizedEmail,
+      userId,
+      purpose: 'signup',
+      password,
+      fullName,
+      role
+    });
+
     return {
-      user: data.user
-        ? { id: data.user.id, email: data.user.email, fullName, role, verified: Boolean(data.session) }
-        : null,
-      accessToken: data.session?.access_token || null,
-      otpRequired: !data.session,
-      delivery: {
-        delivered: true,
-        channel: 'supabase_auth_mailer',
-        recipient: email
-      },
+      user: { id: userId, email: normalizedEmail, fullName, role, verified: false },
+      accessToken: null,
+      otpRequired: true,
+      delivery,
       expiresInSeconds: config.otp.expirySeconds,
       resendCooldownSeconds: config.otp.resendCooldownSeconds
     };
   }
 
   async sendLoginOtpCloud({ email }) {
-    const { error } = await this.supabaseAnon.auth.signInWithOtp({
-      email,
-      options: { shouldCreateUser: false }
-    });
-    if (error) {
-      throw new AppError(400, error.message, 'LOGIN_OTP_FAILED');
+    const { normalizedEmail, profile, authUser } = await this.findCloudAccountByEmail(email);
+    if (!authUser && !profile) {
+      throw new AppError(404, 'No account found with this email. Please sign up first.', 'USER_NOT_FOUND');
     }
+
+    const existing = this.pendingOtps.get(normalizedEmail);
+    const now = Date.now();
+    if (existing?.purpose === 'login' && existing.resendAvailableAt && now < existing.resendAvailableAt) {
+      const waitSec = Math.ceil((existing.resendAvailableAt - now) / 1000);
+      throw new AppError(429, `Please wait ${waitSec}s before requesting another OTP.`, 'OTP_RESEND_COOLDOWN', {
+        retryAfterSeconds: waitSec
+      });
+    }
+
+    const userId = authUser?.id || profile.id;
+    const roleCandidate = profile?.role || authUser?.user_metadata?.role;
+    const role = ['guest', 'staff', 'admin'].includes(roleCandidate) ? roleCandidate : 'guest';
+    const fullName = profile?.full_name || authUser?.user_metadata?.full_name || normalizedEmail.split('@')[0];
+
+    const delivery = await this.issueAndSendCloudOtp({
+      email: normalizedEmail,
+      userId,
+      purpose: 'login',
+      password: null,
+      fullName,
+      role
+    });
+
     return {
       otpRequired: true,
-      email,
-      delivery: {
-        delivered: true,
-        channel: 'supabase_auth_mailer',
-        recipient: email
-      },
+      email: normalizedEmail,
+      delivery,
       expiresInSeconds: config.otp.expirySeconds,
       resendCooldownSeconds: config.otp.resendCooldownSeconds
     };
   }
 
   async verifyCloudOtp({ email, token, purpose = 'signup' }) {
-    let result = await this.supabaseAnon.auth.verifyOtp({
-      email,
-      token,
-      type: 'email'
+    const normalizedEmail = this.normalizeEmail(email);
+    const pending = this.pendingOtps.get(normalizedEmail);
+    if (!pending) {
+      throw new AppError(400, 'Invalid or expired 6-digit OTP code.', 'INVALID_OTP');
+    }
+    if (Date.now() > pending.expiresAt) {
+      this.pendingOtps.delete(normalizedEmail);
+      throw new AppError(400, 'Invalid or expired 6-digit OTP code.', 'INVALID_OTP');
+    }
+    if ((pending.attempts || 0) >= 5) {
+      throw new AppError(429, 'Too many failed OTP attempts. Request a fresh OTP code.', 'OTP_MAX_ATTEMPTS');
+    }
+    if (String(token).trim() !== pending.code) {
+      pending.attempts = (pending.attempts || 0) + 1;
+      throw new AppError(400, 'Invalid or expired 6-digit OTP code.', 'INVALID_OTP');
+    }
+
+    let userId = pending.userId;
+    let profile = null;
+    let authUser = null;
+    if (!userId || pending.purpose === 'login') {
+      const found = await this.findCloudAccountByEmail(normalizedEmail);
+      profile = found.profile;
+      authUser = found.authUser;
+      userId = userId || authUser?.id || profile?.id;
+    } else {
+      const { data: existingProfile } = await this.supabaseAdmin
+        .from('profiles')
+        .select('id, email, full_name, role')
+        .eq('id', userId)
+        .maybeSingle();
+      profile = existingProfile || null;
+    }
+
+    if (!userId) {
+      throw new AppError(404, 'No account found with this email. Please sign up first.', 'USER_NOT_FOUND');
+    }
+
+    const metaRole = ['guest', 'staff', 'admin'].includes(pending.role)
+      ? pending.role
+      : (['guest', 'staff', 'admin'].includes(authUser?.user_metadata?.role) ? authUser.user_metadata.role : 'guest');
+    const assignedRole = pending.purpose === 'login' ? (profile?.role || metaRole) : metaRole;
+    const fullName = pending.fullName || profile?.full_name || authUser?.user_metadata?.full_name || normalizedEmail.split('@')[0];
+    const authPassword = pending.password || `${crypto.randomBytes(24).toString('base64url')}A1!`;
+
+    const { error: updateError } = await this.supabaseAdmin.auth.admin.updateUserById(userId, {
+      email_confirm: true,
+      ...(pending.password ? { password: pending.password } : { password: authPassword }),
+      user_metadata: { full_name: fullName, role: assignedRole }
     });
-    if ((result.error || !result.data?.session) && purpose !== 'login') {
-      result = await this.supabaseAnon.auth.verifyOtp({
-        email,
-        token,
-        type: 'signup'
-      });
-    }
-    const { data, error } = result;
-    if (error || !data?.session || !data?.user) {
-      throw new AppError(400, error?.message || 'Invalid or expired 6-digit OTP code.', 'INVALID_OTP');
+    if (updateError) {
+      throw new AppError(500, updateError.message || 'Unable to confirm user account.', 'USER_CONFIRM_FAILED');
     }
 
-    const { data: existingProfile } = await this.supabaseAdmin
-      .from('profiles')
-      .select('id, email, full_name, role')
-      .eq('id', data.user.id)
-      .maybeSingle();
-
-    const metaRole = ['guest', 'staff', 'admin'].includes(data.user.user_metadata?.role)
-      ? data.user.user_metadata.role
-      : 'guest';
-    const assignedRole = existingProfile?.role || metaRole;
-    const fullName = existingProfile?.full_name || data.user.user_metadata?.full_name || email.split('@')[0];
-
-    await this.supabaseAdmin
+    const { error: upsertError } = await this.supabaseAdmin
       .from('profiles')
       .upsert({
-        id: data.user.id,
-        email: data.user.email,
+        id: userId,
+        email: normalizedEmail,
         full_name: fullName,
         role: assignedRole
       });
+    if (upsertError) {
+      throw new AppError(500, upsertError.message || 'Unable to sync user profile.', 'SUPABASE_ERROR');
+    }
+
+    const { data: sessionData, error: signInError } = await this.supabaseAnon.auth.signInWithPassword({
+      email: normalizedEmail,
+      password: authPassword
+    });
+    if (signInError || !sessionData?.session?.access_token) {
+      throw new AppError(500, signInError?.message || 'Unable to create session token.', 'SESSION_ERROR');
+    }
+
+    this.pendingOtps.delete(normalizedEmail);
 
     return {
       user: {
-        id: data.user.id,
-        email: data.user.email,
+        id: userId,
+        email: normalizedEmail,
         fullName,
         role: assignedRole,
         verified: true
       },
-      accessToken: data.session.access_token
+      accessToken: sessionData.session.access_token
     };
   }
 
   async resendCloudOtp({ email, purpose = 'signup' }) {
-    if (purpose === 'login') {
-      return this.sendLoginOtpCloud({ email });
+    const normalizedEmail = this.normalizeEmail(email);
+    const existing = this.pendingOtps.get(normalizedEmail);
+    const now = Date.now();
+    if (existing?.resendAvailableAt && now < existing.resendAvailableAt) {
+      const waitSec = Math.ceil((existing.resendAvailableAt - now) / 1000);
+      throw new AppError(429, `Please wait ${waitSec}s before requesting another OTP.`, 'OTP_RESEND_COOLDOWN', {
+        retryAfterSeconds: waitSec
+      });
     }
-    const { error } = await this.supabaseAnon.auth.resend({
-      type: 'signup',
-      email
+
+    let userId = existing?.userId || null;
+    let password = existing?.password ?? null;
+    let fullName = existing?.fullName || '';
+    let role = existing?.role || '';
+
+    if (!userId || !fullName || !role) {
+      const found = await this.findCloudAccountByEmail(normalizedEmail);
+      if (!found.authUser && !found.profile) {
+        throw new AppError(404, 'No account found with this email. Please sign up first.', 'USER_NOT_FOUND');
+      }
+      if (purpose !== 'login' && found.isConfirmed) {
+        throw new AppError(409, 'Account is already verified. Please sign in.', 'ALREADY_VERIFIED');
+      }
+      userId = userId || found.authUser?.id || found.profile?.id;
+      fullName = fullName || found.profile?.full_name || found.authUser?.user_metadata?.full_name || normalizedEmail.split('@')[0];
+      const roleCandidate = found.profile?.role || found.authUser?.user_metadata?.role;
+      role = role || (['guest', 'staff', 'admin'].includes(roleCandidate) ? roleCandidate : 'guest');
+    }
+
+    const resolvedPurpose = purpose === 'login' ? 'login' : (existing?.purpose || purpose || 'signup');
+    const delivery = await this.issueAndSendCloudOtp({
+      email: normalizedEmail,
+      userId,
+      purpose: resolvedPurpose,
+      password: resolvedPurpose === 'login' ? null : password,
+      fullName,
+      role
     });
-    if (error) {
-      throw new AppError(400, error.message, 'OTP_RESEND_FAILED');
-    }
+
     return {
-      delivery: {
-        delivered: true,
-        channel: 'supabase_auth_mailer',
-        recipient: email
-      },
+      delivery,
       expiresInSeconds: config.otp.expirySeconds,
       resendCooldownSeconds: config.otp.resendCooldownSeconds
     };
