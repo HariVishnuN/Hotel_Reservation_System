@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   BedDouble,
+  Building2,
   CheckCircle2,
   Edit3,
   Plus,
   RefreshCw,
   ShieldAlert,
   Sparkles,
-  Trash2
+  Trash2,
+  Zap
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
@@ -16,6 +18,8 @@ import { apiRequest } from '../services/apiClient.js';
 import { Breadcrumbs } from '../components/Breadcrumbs.jsx';
 import { TableSkeletonRows } from '../components/Skeletons.jsx';
 import { StaffRoomModal } from '../components/StaffRoomModal.jsx';
+import { CreateHotelModal } from '../components/CreateHotelModal.jsx';
+import { YieldAutopilotPanel } from '../components/YieldAutopilotPanel.jsx';
 
 const ROOM_STATUSES = ['Available', 'Reserved', 'Occupied', 'Maintenance'];
 const HOUSEKEEPING_STATUSES = ['Dirty', 'In Progress', 'Clean', 'Inspected'];
@@ -37,14 +41,19 @@ export function OperationsPage({ hotels, onDataMutated }) {
   const [rooms, setRooms] = useState([]);
   const [reservations, setReservations] = useState([]);
   const [roomModalState, setRoomModalState] = useState({ open: false, mode: 'create', room: null });
+  const [hotelModalOpen, setHotelModalOpen] = useState(false);
 
   const loadOperationsData = useCallback(async () => {
     if (!isStaffOrAdmin) return;
     setLoading(true);
     try {
       const qs = hotelScope !== 'ALL' ? `?hotelId=${encodeURIComponent(hotelScope)}` : '';
+      const roomParams = new URLSearchParams();
+      if (hotelScope !== 'ALL') roomParams.set('hotelId', hotelScope);
+      if (isAdmin) roomParams.set('scope', 'mine');
+      const roomQs = roomParams.toString() ? `?${roomParams.toString()}` : '';
       const [roomsRes, resRes] = await Promise.all([
-        apiRequest(`/api/rooms${qs}`),
+        apiRequest(`/api/rooms${roomQs}`),
         apiRequest(`/api/reservations${qs}`)
       ]);
       setRooms(roomsRes.rooms || []);
@@ -54,7 +63,7 @@ export function OperationsPage({ hotels, onDataMutated }) {
     } finally {
       setLoading(false);
     }
-  }, [hotelScope, isStaffOrAdmin, addToast]);
+  }, [hotelScope, isStaffOrAdmin, isAdmin, addToast]);
 
   useEffect(() => {
     loadOperationsData();
@@ -170,9 +179,11 @@ export function OperationsPage({ hotels, onDataMutated }) {
         }}
       >
         <div>
-          <h1 style={{ fontSize: '1.38rem' }}>Staff Operations Console</h1>
+          <h1 style={{ fontSize: '1.38rem' }}>{isAdmin ? 'Owner Property & Operations Console' : 'Staff Operations Console'}</h1>
           <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>
-            Live front-desk check-in/out board, one-click MongoDB room status manager, room CRUD, and housekeeping queue.
+            {isAdmin
+              ? `Managing ${hotels.length} owned hotel(s) with strict owner-level multi-tenant isolation.`
+              : 'Live front-desk check-in/out board, one-click MongoDB room status manager, room CRUD, and housekeeping queue.'}
           </p>
         </div>
 
@@ -184,7 +195,7 @@ export function OperationsPage({ hotels, onDataMutated }) {
             value={hotelScope}
             onChange={(e) => setHotelScope(e.target.value)}
           >
-            <option value="ALL">All Properties</option>
+            <option value="ALL">{isAdmin ? 'All My Owned Hotels' : 'All Properties'}</option>
             {hotels.map((h) => (
               <option key={h.hotelId} value={h.hotelId}>
                 {h.hotelId} — {h.city}
@@ -197,9 +208,21 @@ export function OperationsPage({ hotels, onDataMutated }) {
             <span>Refresh</span>
           </button>
 
+          {isAdmin && (
+            <button
+              type="button"
+              className="btn btn-sky btn-sm"
+              onClick={() => setHotelModalOpen(true)}
+            >
+              <Building2 size={15} />
+              <span>+ New Hotel</span>
+            </button>
+          )}
+
           <button
             type="button"
             className="btn btn-primary btn-sm"
+            disabled={hotels.length === 0}
             onClick={() => setRoomModalState({ open: true, mode: 'create', room: null })}
           >
             <Plus size={15} />
@@ -208,32 +231,60 @@ export function OperationsPage({ hotels, onDataMutated }) {
         </div>
       </div>
 
-      <div className="subtabs">
-        <button
-          type="button"
-          className={`subtab ${subTab === 'frontdesk' ? 'active' : ''}`}
-          onClick={() => setSubTab('frontdesk')}
+      {isAdmin && hotels.length === 0 && !loading ? (
+        <div
+          className="card empty-state glass-panel"
+          style={{
+            padding: '52px 24px',
+            background: 'linear-gradient(135deg, rgba(255,255,255,0.92), rgba(204,251,241,0.38) 55%, rgba(224,242,254,0.38))'
+          }}
         >
-          <CheckCircle2 size={16} />
-          <span>Front-Desk Board ({reservations.length})</span>
-        </button>
-        <button
-          type="button"
-          className={`subtab ${subTab === 'inventory' ? 'active' : ''}`}
-          onClick={() => setSubTab('inventory')}
-        >
-          <BedDouble size={16} />
-          <span>Room Status & Inventory ({rooms.length})</span>
-        </button>
-        <button
-          type="button"
-          className={`subtab ${subTab === 'housekeeping' ? 'active' : ''}`}
-          onClick={() => setSubTab('housekeeping')}
-        >
-          <Sparkles size={16} />
-          <span>Housekeeping Queue ({rooms.filter((r) => r.housekeepingStatus === 'Dirty' || r.housekeepingStatus === 'In Progress').length} Priority)</span>
-        </button>
-      </div>
+          <Building2 size={42} color="#0f766e" />
+          <h2>Create Your First Owned Hotel</h2>
+          <p style={{ maxWidth: '500px', fontSize: '0.9rem' }}>
+            Admin accounts only manage hotels and rooms they own. Register your first property to publish live suites in Guest Explorer and track real-time guest activity.
+          </p>
+          <button type="button" className="btn btn-primary" onClick={() => setHotelModalOpen(true)}>
+            <Plus size={16} />
+            <span>+ Create Your First Hotel</span>
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="subtabs">
+            <button
+              type="button"
+              className={`subtab ${subTab === 'frontdesk' ? 'active' : ''}`}
+              onClick={() => setSubTab('frontdesk')}
+            >
+              <CheckCircle2 size={16} />
+              <span>Front-Desk Board ({reservations.length})</span>
+            </button>
+            <button
+              type="button"
+              className={`subtab ${subTab === 'inventory' ? 'active' : ''}`}
+              onClick={() => setSubTab('inventory')}
+            >
+              <BedDouble size={16} />
+              <span>Room Status & Inventory ({rooms.length})</span>
+            </button>
+            <button
+              type="button"
+              className={`subtab ${subTab === 'housekeeping' ? 'active' : ''}`}
+              onClick={() => setSubTab('housekeeping')}
+            >
+              <Sparkles size={16} />
+              <span>Housekeeping Queue ({rooms.filter((r) => r.housekeepingStatus === 'Dirty' || r.housekeepingStatus === 'In Progress').length} Priority)</span>
+            </button>
+            <button
+              type="button"
+              className={`subtab ${subTab === 'yield' ? 'active' : ''}`}
+              onClick={() => setSubTab('yield')}
+            >
+              <Zap size={16} />
+              <span>Yield Autopilot</span>
+            </button>
+          </div>
 
       {loading ? (
         <div className="card panel-card">
@@ -309,7 +360,7 @@ export function OperationsPage({ hotels, onDataMutated }) {
                           <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>{res.nights} nights</div>
                         </td>
                         <td>
-                          <strong>${Number(res.totalAmount).toFixed(2)}</strong>
+                          <strong className="mono">₹{Number(res.totalAmount).toFixed(2)}</strong>
                         </td>
                         <td>
                           <span className={badgeClass(res.bookingStatus)}>{res.bookingStatus}</span>
@@ -402,9 +453,9 @@ export function OperationsPage({ hotels, onDataMutated }) {
                           </div>
                         </td>
                         <td>
-                          <strong>${room.pricesPerNight ?? room.pricePerNight}</strong> base
-                          <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                            Eff: ${room.effectivePricePerNight}
+                          <strong className="mono">₹{room.pricesPerNight ?? room.pricePerNight}</strong> base
+                          <div className="mono" style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                            Eff: ₹{room.effectivePricePerNight}
                           </div>
                         </td>
                         <td>
@@ -529,8 +580,30 @@ export function OperationsPage({ hotels, onDataMutated }) {
               </div>
             </div>
           )}
+          {subTab === 'yield' && (
+            <YieldAutopilotPanel
+              hotels={hotels}
+              rooms={rooms}
+              onUpdated={() => {
+                loadOperationsData();
+                onDataMutated();
+              }}
+            />
+          )}
         </>
       )}
+        </>
+      )}
+
+      <CreateHotelModal
+        isOpen={hotelModalOpen}
+        onClose={() => setHotelModalOpen(false)}
+        onCreated={(createdHotel) => {
+          setHotelScope(createdHotel.hotelId);
+          loadOperationsData();
+          onDataMutated();
+        }}
+      />
 
       <StaffRoomModal
         isOpen={roomModalState.open}

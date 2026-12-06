@@ -179,13 +179,13 @@ export function StaffRoomModal({ isOpen, mode, initialRoom, hotels, onClose, onS
             </div>
 
             <div className="field">
-              <label htmlFor="rm-price">Base Price / Night ($)</label>
+              <label htmlFor="rm-price">Base Price / Night (₹)</label>
               <input
                 id="rm-price"
                 className="input"
                 type="number"
                 min="20"
-                max="5000"
+                max="500000"
                 step="5"
                 value={pricePerNight}
                 onChange={(e) => setPricePerNight(e.target.value)}

@@ -21,6 +21,7 @@ import { SmartImage } from '../components/SmartImage.jsx';
 import { KpiSkeletonGrid } from '../components/Skeletons.jsx';
 import { AnimatedNumber } from '../components/AnimatedNumber.jsx';
 import { ConciergeBar } from '../components/ConciergeBar.jsx';
+import { TiltSpotlightCard } from '../components/TiltSpotlightCard.jsx';
 
 const ZONES = ['ALL', 'South Zone', 'Central & East', 'North Goa', 'Western Coast', 'Heritage & Hills'];
 const STAY_CATEGORIES = ['ALL', 'Hotel', 'Inn', 'Heritage Hotel'];
@@ -395,7 +396,7 @@ export function DashboardPage({
                         {s.roomTitle} ({s.hotelCity})
                       </div>
                       <div style={{ fontSize: '0.76rem', color: s.lastAlertMessage ? '#059669' : 'var(--text-muted)' }}>
-                        {s.lastAlertMessage || `$${s.currentPricePerNight}/night • ${s.roomStatus}`}
+                        {s.lastAlertMessage || `₹${s.currentPricePerNight}/night • ${s.roomStatus}`}
                       </div>
                     </div>
                     <button
@@ -431,9 +432,10 @@ export function DashboardPage({
           const startingPrice = minPriceByHotel.get(hotel.hotelId);
 
           return (
-            <article
+            <TiltSpotlightCard
               key={hotel.hotelId}
-              className="card glass-panel spotlight-card luxury-card-hover property-hub-card stagger-reveal"
+              as="article"
+              className="card glass-panel property-hub-card stagger-reveal"
               style={{ '--stagger-index': idx }}
             >
               <div className="property-hub-media aspect-16-10">
@@ -496,7 +498,8 @@ export function DashboardPage({
                   <div>
                     <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>Starting Tonight</div>
                     <div style={{ fontFamily: 'var(--font-display)', fontWeight: 800, fontSize: '1.18rem' }}>
-                      {startingPrice ? `$${startingPrice}` : '—'} <span style={{ fontSize: '0.78rem', fontWeight: 500, color: 'var(--text-muted)' }}>/ night</span>
+                      {startingPrice ? <AnimatedNumber value={startingPrice} prefix="₹" /> : '—'}{' '}
+                      <span style={{ fontSize: '0.78rem', fontWeight: 500, color: 'var(--text-muted)' }}>/ night</span>
                     </div>
                   </div>
 
@@ -513,7 +516,7 @@ export function DashboardPage({
                   </button>
                 </div>
               </div>
-            </article>
+            </TiltSpotlightCard>
           );
         })}
       </div>

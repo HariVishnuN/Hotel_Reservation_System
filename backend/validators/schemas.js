@@ -30,13 +30,14 @@ export const roomSearchQuerySchema = z.object({
   facilities: z.string().optional(),
   status: z.string().trim().optional(),
   includeUnavailable: z.enum(['true', 'false']).optional(),
+  scope: z.enum(['all', 'mine']).optional(),
   sortBy: z.enum(['price_asc', 'price_desc', 'capacity_desc', 'room_id']).optional()
 });
 
 export const savedStaySchema = z.object({
   hotelId: z.string().trim().min(3).max(40),
   roomId: z.string().trim().min(2).max(30),
-  targetMaxPrice: z.coerce.number().positive().max(10000).optional().nullable(),
+  targetMaxPrice: z.coerce.number().positive().max(500000).optional().nullable(),
   alertOnPriceDrop: z.boolean().default(true),
   alertOnAvailable: z.boolean().default(true)
 });
@@ -46,7 +47,7 @@ export const createRoomSchema = z.object({
   roomId: z.string().trim().min(2).max(30),
   roomType: z.enum(ROOM_TYPES),
   roomCapacity: z.coerce.number().int().min(1).max(12),
-  pricePerNight: z.coerce.number().positive().max(10000),
+  pricePerNight: z.coerce.number().positive().max(500000),
   roomStatus: z.enum(ROOM_STATUSES).default('Available'),
   housekeepingStatus: z.enum(HOUSEKEEPING_STATUSES).default('Clean'),
   facilities: z.array(z.string().trim().min(1).max(50)).min(1).max(20),
@@ -58,7 +59,7 @@ export const createRoomSchema = z.object({
 export const updateRoomSchema = z.object({
   roomType: z.enum(ROOM_TYPES).optional(),
   roomCapacity: z.coerce.number().int().min(1).max(12).optional(),
-  pricePerNight: z.coerce.number().positive().max(10000).optional(),
+  pricePerNight: z.coerce.number().positive().max(500000).optional(),
   roomStatus: z.enum(ROOM_STATUSES).optional(),
   housekeepingStatus: z.enum(HOUSEKEEPING_STATUSES).optional(),
   facilities: z.array(z.string().trim().min(1).max(50)).min(1).max(20).optional(),
@@ -91,7 +92,8 @@ export const authSignupSchema = z.object({
   email: z.string().trim().email(),
   password: z.string().min(6).max(128),
   fullName: z.string().trim().min(2).max(100),
-  role: z.enum(USER_ROLES).default('guest')
+  role: z.enum(USER_ROLES).default('guest'),
+  accessCode: z.string().trim().max(80).optional()
 });
 
 export const verifyOtpSchema = z.object({
@@ -142,4 +144,42 @@ export const ARRIVAL_WINDOWS = ['12:00 - 14:00', '14:00 - 16:00', '16:00 - 18:00
 export const expressCheckInSchema = z.object({
   arrivalWindow: z.enum(ARRIVAL_WINDOWS).optional(),
   idVerified: z.boolean().optional()
+});
+
+export const createHotelSchema = z.object({
+  name: z.string().trim().min(3).max(100),
+  code: z.string().trim().min(2).max(24).optional(),
+  city: z.string().trim().min(2).max(80),
+  zone: z.string().trim().min(2).max(80).optional(),
+  address: z.string().trim().min(5).max(200),
+  stayCategory: z.string().trim().min(2).max(40).default('Hotel'),
+  description: z.string().trim().min(5).max(500),
+  rating: z.coerce.number().min(1).max(5).default(4.7),
+  baseAmenities: z.array(z.string().trim().min(1).max(60)).min(1).max(20).default(['Wi-Fi', '24x7 Front Desk']),
+  occupancyPricingEnabled: z.boolean().default(true)
+});
+
+export const yieldAutopilotSchema = z.object({
+  highOccupancyThreshold: z.coerce.number().int().min(35).max(95).default(65),
+  surgePercent: z.coerce.number().int().min(0).max(60).default(15),
+  lowOccupancyThreshold: z.coerce.number().int().min(5).max(45).default(25),
+  discountPercent: z.coerce.number().int().min(0).max(50).default(10),
+  enabled: z.boolean().default(true)
+});
+
+export const ACTIVITY_EVENT_TYPES = [
+  'ROOM_VIEWED',
+  'CONCIERGE_MATCHED',
+  'BOOKING_CREATED',
+  'WAITLIST_JOINED',
+  'WAITLIST_PROMOTED',
+  'WAITLIST_CLAIMED',
+  'EXPRESS_CHECKIN_VERIFIED',
+  'BOOKING_CANCELLED'
+];
+
+export const activityQuerySchema = z.object({
+  hotelId: z.string().trim().max(60).optional(),
+  eventType: z.enum(ACTIVITY_EVENT_TYPES).optional(),
+  limit: optionalNumericQuery(z.coerce.number().int().min(1).max(200))
 });

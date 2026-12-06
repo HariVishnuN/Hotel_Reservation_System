@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { motion } from 'framer-motion';
 import {
   ArrowLeft,
   ArrowRight,
@@ -69,8 +70,11 @@ export function AuthPage({ onAuthenticated }) {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [role, setRole] = useState('guest');
+  const [accessCode, setAccessCode] = useState('');
 
   const [otpDigits, setOtpDigits] = useState(['', '', '', '', '', '']);
+  const [activeOtpIndex, setActiveOtpIndex] = useState(-1);
+  const [otpShakeKey, setOtpShakeKey] = useState(0);
   const [deliveryInfo, setDeliveryInfo] = useState(null);
   const [expiryLeft, setExpiryLeft] = useState(0);
   const [resendLeft, setResendLeft] = useState(0);
@@ -108,7 +112,8 @@ export function AuthPage({ onAuthenticated }) {
         fullName: fullName.trim(),
         email: email.trim(),
         password,
-        role
+        role,
+        accessCode: role !== 'guest' ? accessCode.trim() : undefined
       });
       if (res.accessToken && !res.otpRequired) {
         addToast('Account verified and activated.', { title: 'Welcome to AetherStay Cloud' });
@@ -173,6 +178,7 @@ export function AuthPage({ onAuthenticated }) {
     e.preventDefault();
     const token = otpDigits.join('');
     if (!/^\d{6}$/.test(token)) {
+      setOtpShakeKey((prev) => prev + 1);
       addToast('Enter all 6 digits of the verification code sent to your email.', { type: 'warning' });
       return;
     }
@@ -184,6 +190,7 @@ export function AuthPage({ onAuthenticated }) {
       });
       onAuthenticated();
     } catch (err) {
+      setOtpShakeKey((prev) => prev + 1);
       addToast(err.message, { type: 'error', title: 'OTP Verification Failed' });
     } finally {
       setSubmitting(false);
@@ -403,9 +410,16 @@ export function AuthPage({ onAuthenticated }) {
 
                 <div className="field">
                   <label htmlFor="otp-box-0">Enter 6-Digit Email OTP</label>
-                  <div className="otp-grid" onPaste={handleOtpPaste}>
+                  <motion.div
+                    key={otpShakeKey}
+                    className="otp-grid"
+                    onPaste={handleOtpPaste}
+                    initial={otpShakeKey > 0 ? { x: 0 } : false}
+                    animate={otpShakeKey > 0 ? { x: [-7, 7, -5, 5, -2, 0] } : { x: 0 }}
+                    transition={{ duration: 0.36 }}
+                  >
                     {otpDigits.map((digit, idx) => (
-                      <input
+                      <motion.input
                         key={idx}
                         id={`otp-box-${idx}`}
                         type="text"
@@ -414,12 +428,18 @@ export function AuthPage({ onAuthenticated }) {
                         maxLength={6}
                         className={`otp-box ${digit ? 'filled' : ''}`}
                         value={digit}
+                        animate={{
+                          scale: activeOtpIndex === idx ? 1.08 : digit ? 1.02 : 1
+                        }}
+                        transition={{ type: 'spring', stiffness: 450, damping: 24 }}
+                        onFocus={() => setActiveOtpIndex(idx)}
+                        onBlur={() => setActiveOtpIndex((prev) => (prev === idx ? -1 : prev))}
                         onChange={(e) => handleOtpDigitChange(idx, e.target.value)}
                         onKeyDown={(e) => handleOtpKeyDown(idx, e)}
                         aria-label={`OTP digit ${idx + 1}`}
                       />
                     ))}
-                  </div>
+                  </motion.div>
                 </div>
 
                 <button type="submit" className="btn btn-primary" disabled={submitting}>
@@ -524,6 +544,35 @@ export function AuthPage({ onAuthenticated }) {
                     ))}
                   </div>
                 </div>
+
+                {(role === 'admin' || role === 'staff') && (
+                  <div
+                    className="field"
+                    style={{
+                      background: 'var(--bg-sky-soft)',
+                      border: '1px solid var(--accent-sky-border)',
+                      borderRadius: '12px',
+                      padding: '12px 14px'
+                    }}
+                  >
+                    <label htmlFor="su-access-code" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                      <span>{role === 'admin' ? 'Admin' : 'Staff'} Organization Access Code</span>
+                      <span style={{ fontSize: '0.72rem', color: '#0369a1', fontWeight: 500 }}>Protected Role Gate</span>
+                    </label>
+                    <input
+                      id="su-access-code"
+                      className="input"
+                      type="text"
+                      placeholder={role === 'admin' ? 'Enter Admin access code' : 'Enter Staff access code'}
+                      value={accessCode}
+                      onChange={(e) => setAccessCode(e.target.value)}
+                      required
+                    />
+                    <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
+                      Evaluator code ({role}): <code>{role === 'admin' ? 'AETHER-ADMIN-2026' : 'AETHER-STAFF-2026'}</code>
+                    </span>
+                  </div>
+                )}
 
                 <button type="submit" className="btn btn-primary" disabled={submitting} style={{ marginTop: '4px' }}>
                   <span>{submitting ? 'Sending 6-Digit OTP...' : 'Send Email Verification OTP'}</span>

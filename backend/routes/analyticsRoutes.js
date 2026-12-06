@@ -2,6 +2,8 @@ import { Router } from 'express';
 import { getDataStore } from '../store/index.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { buildAnalyticsReport } from '../services/hotelAnalyticsService.js';
+import { resolveAdminHotelScope } from '../utils/ownership.js';
+import { activityQuerySchema } from '../validators/schemas.js';
 
 export const analyticsRouter = Router();
 
@@ -17,7 +19,12 @@ analyticsRouter.get('/analytics', authenticate(), requireRole('staff', 'admin'),
   try {
     const store = getDataStore();
     const hotelId = typeof req.query.hotelId === 'string' ? req.query.hotelId : 'ALL';
-    const report = await buildAnalyticsReport({ store, hotelId });
+    const scopeInfo = await resolveAdminHotelScope(store, req.user, hotelId);
+    const report = await buildAnalyticsReport({
+      store,
+      hotelId,
+      hotelIds: scopeInfo.isAdminScoped ? scopeInfo.hotelIds : null
+    });
     return res.json(report);
   } catch (err) {
     return next(err);
@@ -29,10 +36,14 @@ analyticsRouter.get('/analytics/export', authenticate(), requireRole('staff', 'a
     const store = getDataStore();
     const hotelId = typeof req.query.hotelId === 'string' ? req.query.hotelId : 'ALL';
     const format = (req.query.format || 'csv').toString().toLowerCase();
+    const scopeInfo = await resolveAdminHotelScope(store, req.user, hotelId);
 
     const [report, reservations] = await Promise.all([
-      buildAnalyticsReport({ store, hotelId }),
-      store.listReservations({ hotelId })
+      buildAnalyticsReport({ store, hotelId, hotelIds: scopeInfo.isAdminScoped ? scopeInfo.hotelIds : null }),
+      store.listReservations({
+        hotelId,
+        hotelIds: scopeInfo.isAdminScoped ? scopeInfo.hotelIds : undefined
+      })
     ]);
 
     await store.appendAuditLog({
@@ -91,8 +102,63 @@ analyticsRouter.get('/audit-logs', authenticate(), requireRole('staff', 'admin')
     const hotelId = typeof req.query.hotelId === 'string' ? req.query.hotelId : 'ALL';
     const action = typeof req.query.action === 'string' ? req.query.action : 'ALL';
     const limit = req.query.limit ? Number(req.query.limit) : 60;
-    const logs = await store.listAuditLogs({ hotelId, action, limit });
+    const scopeInfo = await resolveAdminHotelScope(store, req.user, hotelId);
+    const logs = await store.listAuditLogs({
+      hotelId,
+      hotelIds: scopeInfo.isAdminScoped ? scopeInfo.hotelIds : undefined,
+      action,
+      limit
+    });
     return res.json({ logs });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+analyticsRouter.get('/admin/activity', authenticate(), requireRole('staff', 'admin'), async (req, res, next) => {
+  try {
+    const parsed = activityQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid activity query parameters.', details: parsed.error.flatten() });
+    }
+
+    const store = getDataStore();
+    const hotelId = parsed.data.hotelId || 'ALL';
+    const scopeInfo = await resolveAdminHotelScope(store, req.user, hotelId);
+
+    const baseFilter = {
+      ownerId: scopeInfo.isAdminScoped ? req.user.id : undefined,
+      hotelIds: scopeInfo.isAdminScoped ? scopeInfo.hotelIds : undefined,
+      hotelId
+    };
+
+    const [events, funnelEvents] = await Promise.all([
+      store.listActivityEvents({
+        ...baseFilter,
+        eventType: parsed.data.eventType || 'ALL',
+        limit: parsed.data.limit || 80
+      }),
+      store.listActivityEvents({
+        ...baseFilter,
+        limit: 200
+      })
+    ]);
+
+    const funnel = {
+      views: funnelEvents.filter((e) => e.eventType === 'ROOM_VIEWED').length,
+      conciergeMatches: funnelEvents.filter((e) => e.eventType === 'CONCIERGE_MATCHED').length,
+      bookings: funnelEvents.filter((e) => e.eventType === 'BOOKING_CREATED').length,
+      checkIns: funnelEvents.filter((e) => e.eventType === 'EXPRESS_CHECKIN_VERIFIED').length,
+      waitlistJoined: funnelEvents.filter((e) => e.eventType === 'WAITLIST_JOINED').length,
+      waitlistPromoted: funnelEvents.filter((e) => e.eventType === 'WAITLIST_PROMOTED').length,
+      waitlistClaimed: funnelEvents.filter((e) => e.eventType === 'WAITLIST_CLAIMED').length
+    };
+
+    return res.json({
+      events,
+      funnel,
+      ownedHotelsCount: scopeInfo.ownedHotels ? scopeInfo.ownedHotels.length : null
+    });
   } catch (err) {
     return next(err);
   }

@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Activity, CheckCircle2, Flame, Lock, ShieldAlert, Zap } from 'lucide-react';
+import { motion } from 'framer-motion';
 import { apiRequest } from '../services/apiClient.js';
 import { useToast } from '../context/ToastContext.jsx';
+import { AnimatedNumber } from './AnimatedNumber.jsx';
+import { MagicConfetti } from './MagicConfetti.jsx';
 
 function offsetFutureDate(daysFromToday) {
   const date = new Date();
@@ -25,6 +28,7 @@ export function RaceConditionArena({
   const [running, setRunning] = useState(false);
   const [report, setReport] = useState(null);
   const [runId, setRunId] = useState(0);
+  const [confettiKey, setConfettiKey] = useState(0);
 
   useEffect(() => {
     if (lockedHotelId && lockedRoomId) {
@@ -55,6 +59,9 @@ export function RaceConditionArena({
       });
       setReport(res);
       setRunId((prev) => prev + 1);
+      if (res.confirmedCount === 1 && res.blockedCount > 0) {
+        setConfettiKey((prev) => prev + 1);
+      }
       addToast(
         `${res.confirmedCount} thread confirmed, ${res.blockedCount} blocked atomically (cleaned up).`,
         { title: 'Race Condition Arena Complete' }
@@ -69,7 +76,9 @@ export function RaceConditionArena({
   const maxLatency = Math.max(1, ...(report?.threads || []).map((t) => Number(t.totalLatencyMs || 1)));
 
   return (
-    <div className="race-arena-panel spotlight-card">
+    <div className="race-arena-panel">
+      <MagicConfetti triggerKey={confettiKey} />
+
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
@@ -174,7 +183,7 @@ export function RaceConditionArena({
             </span>
             <span className="facility-pill mono">
               <Activity size={11} style={{ marginRight: '4px', verticalAlign: 'middle' }} />
-              Total Batch: {report.totalDurationMs}ms
+              Total Batch: <AnimatedNumber value={report.totalDurationMs} decimals={1} suffix="ms" />
             </span>
             <span className="facility-pill" style={{ background: 'var(--aura-lavender)', color: '#5b21b6' }}>
               <Lock size={11} style={{ marginRight: '4px', verticalAlign: 'middle' }} />
@@ -187,14 +196,27 @@ export function RaceConditionArena({
               const isWinner = thread.statusCode === 201;
               const pct = Math.max(16, Math.round((Number(thread.totalLatencyMs || 1) / maxLatency) * 100));
               return (
-                <div key={thread.threadId} className="race-thread-row">
+                <motion.div
+                  key={thread.threadId}
+                  className="race-thread-row"
+                  initial={{ opacity: 0, x: -10 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  transition={{ delay: idx * 0.04, duration: 0.24 }}
+                >
                   <div className="mono" style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
                     {thread.syntheticGuestId}
                   </div>
                   <div className="race-bar-track" title={thread.message}>
-                    <div
+                    <motion.div
                       className={`race-bar-fill ${isWinner ? 'winner' : 'conflict'}`}
-                      style={{ '--bar-width': `${pct}%`, '--thread-idx': idx }}
+                      initial={{ width: '0%' }}
+                      animate={{ width: `${pct}%` }}
+                      transition={{
+                        type: 'spring',
+                        stiffness: 180,
+                        damping: 22,
+                        delay: idx * 0.055
+                      }}
                     />
                   </div>
                   <div className="mono tabular-nums" style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px' }}>
@@ -211,10 +233,10 @@ export function RaceConditionArena({
                       {isWinner ? '201 WIN' : `${thread.statusCode} BLK`}
                     </span>
                     <span style={{ color: 'var(--text-muted)' }}>
-                      {thread.lockWaitMs}ms/{thread.totalLatencyMs}ms
+                      <AnimatedNumber value={thread.totalLatencyMs} decimals={1} suffix="ms" duration={0.45} />
                     </span>
                   </div>
-                </div>
+                </motion.div>
               );
             })}
           </div>

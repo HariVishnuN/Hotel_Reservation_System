@@ -48,7 +48,7 @@ CREATE TRIGGER on_auth_user_created
 CREATE TABLE IF NOT EXISTS public.hotels (
   hotel_id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
-  stay_category TEXT NOT NULL DEFAULT 'Hotel' CHECK (stay_category IN ('Hotel', 'Inn', 'Heritage Hotel')),
+  stay_category TEXT NOT NULL DEFAULT 'Hotel',
   city TEXT NOT NULL,
   zone TEXT NOT NULL DEFAULT 'South Zone',
   area TEXT NOT NULL DEFAULT '',
@@ -60,8 +60,16 @@ CREATE TABLE IF NOT EXISTS public.hotels (
   star_rating NUMERIC(2,1) NOT NULL DEFAULT 4.5,
   occupancy_pricing_enabled BOOLEAN NOT NULL DEFAULT TRUE,
   tax_rate NUMERIC(5,4) NOT NULL DEFAULT 0.1200,
+  owner_id TEXT DEFAULT 'usr-seed-admin',
+  owner_email TEXT DEFAULT 'admin@aetherstay.cloud',
+  yield_autopilot JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.hotels DROP CONSTRAINT IF EXISTS hotels_stay_category_check;
+ALTER TABLE public.hotels ADD COLUMN IF NOT EXISTS owner_id TEXT DEFAULT 'usr-seed-admin';
+ALTER TABLE public.hotels ADD COLUMN IF NOT EXISTS owner_email TEXT DEFAULT 'admin@aetherstay.cloud';
+ALTER TABLE public.hotels ADD COLUMN IF NOT EXISTS yield_autopilot JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 CREATE TABLE IF NOT EXISTS public.reservations (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -352,6 +360,26 @@ ALTER TABLE public.saved_stays ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Users manage own saved stays" ON public.saved_stays;
 CREATE POLICY "Users manage own saved stays" ON public.saved_stays
   FOR ALL USING (auth.uid() = user_id);
+
+CREATE TABLE IF NOT EXISTS public.hotel_activity_events (
+  id TEXT PRIMARY KEY,
+  hotel_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL,
+  room_id TEXT DEFAULT '',
+  room_number TEXT DEFAULT '',
+  guest_id TEXT DEFAULT '',
+  guest_name TEXT DEFAULT 'Guest',
+  guest_email TEXT DEFAULT '',
+  event_type TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  amount NUMERIC(10,2),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_hotel_activity_owner_created
+  ON public.hotel_activity_events (owner_id, created_at DESC);
+
+ALTER TABLE public.hotel_activity_events ENABLE ROW LEVEL SECURITY;
 
 INSERT INTO public.hotels (hotel_id, name, stay_category, city, zone, area, landmark, nearby_landmarks, country, address, star_rating, occupancy_pricing_enabled, tax_rate)
 VALUES

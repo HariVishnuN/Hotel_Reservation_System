@@ -11,7 +11,7 @@ export function downloadCalendarIcs(reservation) {
     `DTSTART;VALUE=DATE:${startStamp}`,
     `DTEND;VALUE=DATE:${endStamp}`,
     `SUMMARY:AetherStay Stay - ${reservation.hotelName} (${reservation.roomId})`,
-    `DESCRIPTION:Reservation ${reservation.reservationId} | ${reservation.roomType} | Total $${Number(reservation.totalAmount).toFixed(2)}`,
+    `DESCRIPTION:Reservation ${reservation.reservationId} | ${reservation.roomType} | Total ₹${Number(reservation.totalAmount).toFixed(2)}`,
     `LOCATION:${reservation.hotelName}`,
     'END:VEVENT',
     'END:VCALENDAR'
@@ -35,6 +35,6 @@ export function buildShareableTripSummary(reservation) {
     `Property: ${reservation.hotelName} (${reservation.hotelId})`,
     `Room: ${reservation.roomId} — ${reservation.roomType}`,
     `Dates: ${reservation.checkInDate} to ${reservation.checkOutDate} (${reservation.nights} nights)`,
-    `Guests: ${reservation.guestsCount} | Total: $${Number(reservation.totalAmount).toFixed(2)} (~$${perGuest.toFixed(2)}/guest)`
+    `Guests: ${reservation.guestsCount} | Total: ₹${Number(reservation.totalAmount).toFixed(2)} (~₹${perGuest.toFixed(2)}/guest)`
   ].join('\n');
 }

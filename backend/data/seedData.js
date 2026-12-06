@@ -1,13 +1,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { addDaysIso, todayIsoUtc } from '../utils/dates.js';
+import { DEFAULT_YIELD_AUTOPILOT } from '../utils/pricing.js';
 
 const DATASET_PATH = path.resolve(process.cwd(), 'mongodb', 'dataset.json');
 const rawDataset = JSON.parse(fs.readFileSync(DATASET_PATH, 'utf8'));
 const today = todayIsoUtc();
 
+export const DEFAULT_DEMO_OWNER_ID = 'usr-seed-admin';
+export const DEFAULT_DEMO_OWNER_EMAIL = 'admin@aetherstay.cloud';
+
 export const DATASET_VERSION = rawDataset.datasetVersion;
-export const SEED_HOTELS = rawDataset.hotels;
+export const SEED_HOTELS = rawDataset.hotels.map((hotel) => ({
+  ...hotel,
+  ownerId: hotel.ownerId || DEFAULT_DEMO_OWNER_ID,
+  ownerEmail: hotel.ownerEmail || DEFAULT_DEMO_OWNER_EMAIL,
+  yieldAutopilot: hotel.yieldAutopilot || { ...DEFAULT_YIELD_AUTOPILOT }
+}));
+
+const hotelOwnerLookup = new Map(SEED_HOTELS.map((hotel) => [hotel.hotelId, hotel.ownerId]));
 
 export const SEED_ROOMS = rawDataset.rooms.map((room) => {
   const bookedRanges = (room.bookedRanges || []).map((range) => ({
@@ -19,6 +30,7 @@ export const SEED_ROOMS = rawDataset.rooms.map((room) => {
 
   return {
     ...room,
+    ownerId: room.ownerId || hotelOwnerLookup.get(room.hotelId) || DEFAULT_DEMO_OWNER_ID,
     pricePerNight: room.pricesPerNight,
     pricesPerNight: room.pricesPerNight,
     effectivePricePerNight: room.pricesPerNight,

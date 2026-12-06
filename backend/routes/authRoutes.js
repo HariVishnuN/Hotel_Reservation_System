@@ -37,16 +37,30 @@ authRouter.post('/signup', async (req, res, next) => {
       return res.status(400).json({ error: 'Invalid signup details.', details: parsed.error.flatten() });
     }
 
+    const { accessCode, ...signupPayload } = parsed.data;
+    if (signupPayload.role === 'admin' && config.roleAccessCodes.admin && accessCode !== config.roleAccessCodes.admin) {
+      return res.status(403).json({
+        error: 'Invalid Admin access code. Enter the organization Admin registration code.',
+        code: 'INVALID_ACCESS_CODE'
+      });
+    }
+    if (signupPayload.role === 'staff' && config.roleAccessCodes.staff && accessCode !== config.roleAccessCodes.staff) {
+      return res.status(403).json({
+        error: 'Invalid Staff access code. Enter the organization Staff registration code.',
+        code: 'INVALID_ACCESS_CODE'
+      });
+    }
+
     const store = getDataStore();
     if (config.resolvedMode === 'cloud') {
-      const result = await store.signupCloudUser(parsed.data);
+      const result = await store.signupCloudUser(signupPayload);
       return res.status(201).json({
         mode: 'cloud',
         ...result
       });
     }
 
-    const result = await store.registerEmulatorUser(parsed.data);
+    const result = await store.registerEmulatorUser(signupPayload);
     await store.appendAuditLog({
       actorId: result.user.id,
       actorEmail: result.user.email,

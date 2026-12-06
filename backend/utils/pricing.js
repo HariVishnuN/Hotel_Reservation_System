@@ -2,15 +2,25 @@ export function roundCurrency(value) {
   return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 }
 
-export function computeDynamicPricing({ basePricePerNight, occupancyRate, enabled }) {
+export const DEFAULT_YIELD_AUTOPILOT = {
+  highOccupancyThreshold: 60,
+  surgePercent: 10,
+  lowOccupancyThreshold: 25,
+  discountPercent: 10,
+  enabled: true,
+  customized: false
+};
+
+export function computeDynamicPricing({ basePricePerNight, occupancyRate, enabled, yieldAutopilot }) {
   const base = roundCurrency(basePricePerNight);
-  if (!enabled) {
+  const occupancyPercent = Math.round(occupancyRate * 100);
+  if (!enabled || yieldAutopilot?.enabled === false) {
     return {
       factor: 1,
-      label: 'Fixed Rate',
+      label: yieldAutopilot?.enabled === false ? 'Yield Autopilot Paused' : 'Fixed Rate',
       tier: 'fixed',
       effectivePricePerNight: base,
-      occupancyPercent: Math.round(occupancyRate * 100)
+      occupancyPercent
     };
   }
 
@@ -18,7 +28,22 @@ export function computeDynamicPricing({ basePricePerNight, occupancyRate, enable
   let label = 'Standard Demand';
   let tier = 'standard';
 
-  if (occupancyRate >= 0.8) {
+  if (yieldAutopilot?.customized) {
+    const highThreshold = Number(yieldAutopilot.highOccupancyThreshold ?? 60);
+    const surgePercent = Number(yieldAutopilot.surgePercent ?? 10);
+    const lowThreshold = Number(yieldAutopilot.lowOccupancyThreshold ?? 25);
+    const discountPercent = Number(yieldAutopilot.discountPercent ?? 10);
+
+    if (occupancyPercent >= highThreshold && surgePercent > 0) {
+      factor = roundCurrency(1 + surgePercent / 100);
+      label = `Autopilot Surge (+${surgePercent}%)`;
+      tier = surgePercent >= 18 ? 'peak' : 'high';
+    } else if (occupancyPercent <= lowThreshold && discountPercent > 0) {
+      factor = roundCurrency(Math.max(0.5, 1 - discountPercent / 100));
+      label = `Autopilot Boost (-${discountPercent}%)`;
+      tier = 'offpeak';
+    }
+  } else if (occupancyRate >= 0.8) {
     factor = 1.2;
     label = 'Peak Occupancy (+20%)';
     tier = 'peak';
@@ -37,8 +62,18 @@ export function computeDynamicPricing({ basePricePerNight, occupancyRate, enable
     label,
     tier,
     effectivePricePerNight: roundCurrency(base * factor),
-    occupancyPercent: Math.round(occupancyRate * 100)
+    occupancyPercent
   };
+}
+
+export function computeDemandPulse({ occupancyRate = 0, pricingTier = 'standard' }) {
+  if (occupancyRate >= 0.65 || pricingTier === 'peak' || pricingTier === 'high') {
+    return 'High Demand';
+  }
+  if (occupancyRate <= 0.3 || pricingTier === 'offpeak') {
+    return 'Value Window';
+  }
+  return 'Balanced';
 }
 
 export function buildStayPriceBreakdown({

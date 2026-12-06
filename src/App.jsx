@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { AuthProvider, useAuth } from './context/AuthContext.jsx';
 import { ToastProvider, useToast } from './context/ToastContext.jsx';
 import { RouterProvider, useRouter } from './router/RouterContext.jsx';
 import { apiRequest } from './services/apiClient.js';
-import { mountKineticCursorEffects } from './utils/interactiveEffects.js';
+import { InteractiveAura } from './components/InteractiveAura.jsx';
 import { Navbar } from './components/Navbar.jsx';
 import { AuthPage } from './pages/AuthPage.jsx';
 import { DashboardPage } from './pages/DashboardPage.jsx';
@@ -41,6 +42,7 @@ function AppContent() {
   const { pathname, navigate } = useRouter();
 
   const [hotels, setHotels] = useState([]);
+  const [ownedHotels, setOwnedHotels] = useState([]);
   const [rooms, setRooms] = useState([]);
   const [roomsLoading, setRoomsLoading] = useState(true);
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
@@ -96,12 +98,15 @@ function AppContent() {
         params.set('sortBy', activeFilters.sortBy);
       }
 
-      const [hotelsRes, roomsRes] = await Promise.all([
+      const isElevated = user.role === 'staff' || user.role === 'admin';
+      const [hotelsRes, roomsRes, ownedRes] = await Promise.all([
         apiRequest('/api/hotels'),
-        apiRequest(`/api/rooms?${params.toString()}`)
+        apiRequest(`/api/rooms?${params.toString()}`),
+        isElevated ? apiRequest('/api/hotels/mine') : Promise.resolve({ hotels: [] })
       ]);
       setHotels(hotelsRes.hotels || []);
       setRooms(roomsRes.rooms || []);
+      setOwnedHotels(ownedRes?.hotels || []);
     } catch (err) {
       addToast(err.message, { type: 'error', title: 'Failed to Load Inventory' });
     } finally {
@@ -132,10 +137,6 @@ function AppContent() {
       setStaysLoading(false);
     }
   }, [user, addToast]);
-
-  useEffect(() => {
-    return mountKineticCursorEffects();
-  }, []);
 
   useEffect(() => {
     if (!authLoading && !user && pathname !== '/auth') {
@@ -268,11 +269,11 @@ function AppContent() {
     }
 
     if (pathname === '/operations') {
-      return <OperationsPage hotels={hotels} onDataMutated={handleMutated} />;
+      return <OperationsPage hotels={user.role === 'admin' ? ownedHotels : hotels} onDataMutated={handleMutated} />;
     }
 
     if (pathname === '/analytics') {
-      return <AnalyticsPage hotels={hotels} onDataMutated={handleMutated} />;
+      return <AnalyticsPage hotels={user.role === 'admin' ? ownedHotels : hotels} onDataMutated={handleMutated} />;
     }
 
     return (
@@ -293,7 +294,19 @@ function AppContent() {
     <div className="app-shell">
       <Navbar waitlistNotifiedCount={waitlistNotifiedCount} />
 
-      <main className="container main-content">{renderPage()}</main>
+      <main className="container main-content">
+        <AnimatePresence mode="wait">
+          <motion.div
+            key={pathname}
+            initial={{ opacity: 0, y: 14, scale: 0.992 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -10, scale: 0.992 }}
+            transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
+          >
+            {renderPage()}
+          </motion.div>
+        </AnimatePresence>
+      </main>
 
       <footer className="footer">
         <div
@@ -311,12 +324,7 @@ function AppContent() {
 export default function App() {
   return (
     <RouterProvider>
-      <div className="pastel-aura-stage" aria-hidden="true">
-        <div className="aura-blob aura-blob-mint" />
-        <div className="aura-blob aura-blob-sky" />
-        <div className="aura-blob aura-blob-peach" />
-        <div className="aura-blob aura-blob-lavender" />
-      </div>
+      <InteractiveAura />
       <ToastProvider>
         <AuthProvider>
           <AppContent />

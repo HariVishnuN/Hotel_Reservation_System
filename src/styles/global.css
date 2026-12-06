@@ -8,8 +8,7 @@ html,
 body {
   margin: 0;
   padding: 0;
-  background: radial-gradient(circle at 12% 0%, #f0fdfa 0%, #f8fafc 42%, #f0f9ff 100%);
-  background-attachment: fixed;
+  background: #fbfbfd;
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: 15px;
@@ -141,11 +140,13 @@ a:focus-visible {
 
 .navbar {
   position: sticky;
-  top: 0;
+  top: 12px;
   z-index: 40;
-  background: rgba(255, 255, 255, 0.9);
-  backdrop-filter: blur(14px);
-  border-bottom: 1px solid var(--border-light);
+  background: rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(15, 23, 42, 0.06);
+  box-shadow: var(--shadow-md);
 }
 
 .navbar-inner {
@@ -204,6 +205,7 @@ a:focus-visible {
 }
 
 .nav-tab {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -215,19 +217,16 @@ a:focus-visible {
   font-weight: 500;
   font-size: 0.85rem;
   cursor: pointer;
-  transition: all var(--transition-fast);
+  transition: color var(--transition-fast);
   white-space: nowrap;
 }
 
 .nav-tab:hover {
   color: var(--text-primary);
-  background: rgba(255, 255, 255, 0.65);
 }
 
 .nav-tab.active {
-  background: var(--bg-surface);
-  color: var(--accent-teal-hover);
-  box-shadow: var(--shadow-xs);
+  color: #0f766e;
   font-weight: 600;
 }
 
@@ -383,8 +382,10 @@ a:focus-visible {
 }
 
 .card {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-light);
+  background: rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(15, 23, 42, 0.06);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
 }
@@ -393,7 +394,7 @@ a:focus-visible {
   min-height: 100vh;
   display: flex;
   align-items: stretch;
-  background: linear-gradient(135deg, #f8fafc 0%, #f0fdfa 50%, #f0f9ff 100%);
+  background: transparent;
 }
 
 .auth-layout {
@@ -683,12 +684,12 @@ a:focus-visible {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  transition: transform var(--transition-smooth), box-shadow var(--transition-smooth);
+  transition: box-shadow var(--transition-smooth), border-color var(--transition-fast);
 }
 
 .property-hub-card:hover {
-  transform: translateY(-4px);
   box-shadow: var(--shadow-md);
+  border-color: rgba(15, 118, 110, 0.24);
 }
 
 .property-hub-media {
@@ -703,11 +704,11 @@ a:focus-visible {
   height: 100%;
   object-fit: cover;
   display: block;
-  transition: transform 420ms ease;
+  transition: transform 650ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .property-hub-card:hover .property-hub-media img {
-  transform: scale(1.04);
+  transform: scale(1.07);
 }
 
 .media-overlay-badge {
@@ -821,13 +822,12 @@ a:focus-visible {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  transition: transform var(--transition-smooth), box-shadow var(--transition-smooth), border-color var(--transition-fast);
+  transition: box-shadow var(--transition-smooth), border-color var(--transition-fast);
 }
 
 .room-card:hover {
-  transform: translateY(-4px);
   box-shadow: var(--shadow-md);
-  border-color: var(--accent-sky-border);
+  border-color: rgba(15, 118, 110, 0.25);
 }
 
 .room-photo-wrap {
@@ -843,11 +843,11 @@ a:focus-visible {
   height: 100%;
   object-fit: cover;
   display: block;
-  transition: transform 420ms ease;
+  transition: transform 650ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .room-card:hover .room-photo-wrap img {
-  transform: scale(1.04);
+  transform: scale(1.07);
 }
 
 .room-id-tag {

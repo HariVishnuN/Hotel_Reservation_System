@@ -8,12 +8,31 @@ import { dispatchOtpEmail, dispatchWaitlistPromotionEmail } from '../services/ot
 import { dispatchWaitlistWebhook } from '../services/waitlistNotifier.js';
 import { buildExpressCheckIn } from '../utils/expressPass.js';
 import { datesOverlap } from '../utils/dates.js';
+import { DEFAULT_DEMO_OWNER_EMAIL, DEFAULT_DEMO_OWNER_ID } from '../data/seedData.js';
+import { DEFAULT_YIELD_AUTOPILOT } from '../utils/pricing.js';
 
-function mapHotelFromDb(row) {
+function isSchemaDriftError(error) {
+  if (!error) return false;
+  const code = String(error.code || '');
+  const msg = String(error.message || '');
+  return (
+    code === '42703' ||
+    code === '42P01' ||
+    code === 'PGRST204' ||
+    code === 'PGRST205' ||
+    code === '23514' ||
+    /column .* does not exist|schema cache|Could not find the|relation .* does not exist/i.test(msg)
+  );
+}
+
+function mapHotelFromDb(row, override = null) {
+  const autopilotRaw = row.yield_autopilot && Object.keys(row.yield_autopilot).length > 0
+    ? row.yield_autopilot
+    : override?.yieldAutopilot || { ...DEFAULT_YIELD_AUTOPILOT };
   return {
     hotelId: row.hotel_id,
     name: row.name,
-    stayCategory: row.stay_category || 'Hotel',
+    stayCategory: override?.stayCategory || row.stay_category || 'Hotel',
     city: row.city,
     zone: row.zone || 'South Zone',
     area: row.area || '',
@@ -21,9 +40,14 @@ function mapHotelFromDb(row) {
     nearbyLandmarks: row.nearby_landmarks || row.landmark || '',
     country: row.country,
     address: row.address,
+    description: override?.description || row.description || '',
+    baseAmenities: override?.baseAmenities || ['Wi-Fi', '24x7 Front Desk'],
     starRating: Number(row.star_rating),
     occupancyPricingEnabled: Boolean(row.occupancy_pricing_enabled),
-    taxRate: Number(row.tax_rate)
+    taxRate: Number(row.tax_rate),
+    ownerId: row.owner_id || override?.ownerId || DEFAULT_DEMO_OWNER_ID,
+    ownerEmail: row.owner_email || override?.ownerEmail || DEFAULT_DEMO_OWNER_EMAIL,
+    yieldAutopilot: autopilotRaw
   };
 }
 
@@ -94,6 +118,9 @@ export class CloudHybridStore {
     this.mongoConnectPromise = null;
     this.pendingOtps = new Map();
     this.expressPassOverrides = new Map();
+    this.hotelMetaOverrides = new Map();
+    this.metaHydrated = false;
+    this.activityCache = [];
   }
 
   async getRoomsCollection() {
@@ -156,20 +183,118 @@ export class CloudHybridStore {
     };
   }
 
-  async listHotels() {
+  async ensureHotelMetaHydrated() {
+    if (this.metaHydrated) return;
+    this.metaHydrated = true;
+    const { data } = await this.supabaseAdmin
+      .from('audit_logs')
+      .select('entity_id, action, metadata')
+      .in('action', ['HOTEL_META_SNAPSHOT', 'YIELD_AUTOPILOT_UPDATED'])
+      .order('created_at', { ascending: true })
+      .limit(200);
+    for (const row of data || []) {
+      const hotelId = row.entity_id;
+      if (!hotelId || !row.metadata) continue;
+      const prev = this.hotelMetaOverrides.get(hotelId) || {};
+      this.hotelMetaOverrides.set(hotelId, { ...prev, ...row.metadata });
+    }
+  }
+
+  async listHotels(filters = {}) {
+    await this.ensureHotelMetaHydrated().catch(() => {});
     const { data, error } = await this.supabaseAdmin.from('hotels').select('*').order('hotel_id');
     if (error) throw new AppError(500, error.message, 'SUPABASE_ERROR');
-    return (data || []).map(mapHotelFromDb);
+    let hotels = (data || []).map((row) => mapHotelFromDb(row, this.hotelMetaOverrides.get(row.hotel_id)));
+    if (filters.ownerId) {
+      hotels = hotels.filter((h) => h.ownerId === filters.ownerId);
+    }
+    return hotels;
   }
 
   async getHotel(hotelId) {
+    await this.ensureHotelMetaHydrated().catch(() => {});
     const { data, error } = await this.supabaseAdmin
       .from('hotels')
       .select('*')
       .eq('hotel_id', hotelId)
       .maybeSingle();
     if (error) throw new AppError(500, error.message, 'SUPABASE_ERROR');
-    return data ? mapHotelFromDb(data) : null;
+    return data ? mapHotelFromDb(data, this.hotelMetaOverrides.get(hotelId)) : null;
+  }
+
+  async createHotel(payload, owner) {
+    const cityTag = (payload.city || 'IND').replace(/[^a-zA-Z]/g, '').slice(0, 3).toUpperCase() || 'IND';
+    const catTag = (payload.stayCategory || 'HTL').replace(/[^a-zA-Z]/g, '').slice(0, 3).toUpperCase() || 'HTL';
+    const candidateId = payload.code
+      ? payload.code.toUpperCase().replace(/[^A-Z0-9-]/g, '-')
+      : `${catTag}-${cityTag}-${String(crypto.randomInt(100, 999))}`;
+    const existing = await this.getHotel(candidateId);
+    if (existing) {
+      throw new AppError(409, `Hotel code ${candidateId} already exists`, 'HOTEL_EXISTS');
+    }
+
+    const autopilot = { ...DEFAULT_YIELD_AUTOPILOT };
+    const metaPayload = {
+      ownerId: owner.id,
+      ownerEmail: owner.email,
+      yieldAutopilot: autopilot,
+      stayCategory: payload.stayCategory || 'Hotel',
+      description: payload.description || '',
+      baseAmenities: payload.baseAmenities || ['Wi-Fi', '24x7 Front Desk']
+    };
+    this.hotelMetaOverrides.set(candidateId, metaPayload);
+
+    const baseRow = {
+      hotel_id: candidateId,
+      name: payload.name,
+      stay_category: ['Hotel', 'Inn', 'Heritage Hotel'].includes(payload.stayCategory) ? payload.stayCategory : 'Hotel',
+      city: payload.city,
+      zone: payload.zone || payload.city,
+      area: payload.area || payload.city,
+      landmark: payload.address,
+      nearby_landmarks: payload.address,
+      country: 'India',
+      address: payload.address,
+      star_rating: Number(payload.rating || 4.7),
+      occupancy_pricing_enabled: payload.occupancyPricingEnabled !== false,
+      tax_rate: 0.12
+    };
+
+    let insertRes = await this.supabaseAdmin
+      .from('hotels')
+      .insert({
+        ...baseRow,
+        stay_category: payload.stayCategory || 'Hotel',
+        owner_id: owner.id,
+        owner_email: owner.email,
+        yield_autopilot: autopilot
+      })
+      .select('*')
+      .single();
+
+    if (insertRes.error && isSchemaDriftError(insertRes.error)) {
+      insertRes = await this.supabaseAdmin
+        .from('hotels')
+        .insert(baseRow)
+        .select('*')
+        .single();
+    }
+    if (insertRes.error) {
+      throw new AppError(500, insertRes.error.message, 'SUPABASE_ERROR');
+    }
+
+    await this.appendAuditLog({
+      actorId: owner.id,
+      actorEmail: owner.email,
+      actorRole: owner.role,
+      action: 'HOTEL_META_SNAPSHOT',
+      entityType: 'hotel',
+      entityId: candidateId,
+      hotelId: candidateId,
+      metadata: metaPayload
+    });
+
+    return mapHotelFromDb(insertRes.data, metaPayload);
   }
 
   async updateHotelPricing(hotelId, occupancyPricingEnabled) {
@@ -181,13 +306,64 @@ export class CloudHybridStore {
       .maybeSingle();
     if (error) throw new AppError(500, error.message, 'SUPABASE_ERROR');
     if (!data) throw new AppError(404, `Hotel ${hotelId} not found`, 'HOTEL_NOT_FOUND');
-    return mapHotelFromDb(data);
+    return mapHotelFromDb(data, this.hotelMetaOverrides.get(hotelId));
+  }
+
+  async updateYieldAutopilot(hotelId, updates) {
+    const existing = await this.getHotel(hotelId);
+    if (!existing) throw new AppError(404, `Hotel ${hotelId} not found`, 'HOTEL_NOT_FOUND');
+
+    const nextAutopilot = {
+      highOccupancyThreshold: Number(updates.highOccupancyThreshold ?? 65),
+      surgePercent: Number(updates.surgePercent ?? 15),
+      lowOccupancyThreshold: Number(updates.lowOccupancyThreshold ?? 25),
+      discountPercent: Number(updates.discountPercent ?? 10),
+      enabled: updates.enabled !== false,
+      customized: true,
+      updatedAt: new Date().toISOString()
+    };
+
+    const prevMeta = this.hotelMetaOverrides.get(hotelId) || {
+      ownerId: existing.ownerId,
+      ownerEmail: existing.ownerEmail
+    };
+    const nextMeta = { ...prevMeta, yieldAutopilot: nextAutopilot };
+    this.hotelMetaOverrides.set(hotelId, nextMeta);
+
+    const { data, error } = await this.supabaseAdmin
+      .from('hotels')
+      .update({ yield_autopilot: nextAutopilot })
+      .eq('hotel_id', hotelId)
+      .select('*')
+      .maybeSingle();
+
+    if (error && !isSchemaDriftError(error)) {
+      throw new AppError(500, error.message, 'SUPABASE_ERROR');
+    }
+
+    await this.appendAuditLog({
+      actorId: existing.ownerId,
+      actorEmail: existing.ownerEmail,
+      actorRole: 'admin',
+      action: 'YIELD_AUTOPILOT_UPDATED',
+      entityType: 'hotel',
+      entityId: hotelId,
+      hotelId,
+      metadata: { yieldAutopilot: nextAutopilot }
+    });
+
+    if (data) {
+      return mapHotelFromDb(data, nextMeta);
+    }
+    return { ...existing, yieldAutopilot: nextAutopilot };
   }
 
   async listRooms(filters = {}) {
     const col = await this.getRoomsCollection();
     const query = {};
-    if (filters.hotelId && filters.hotelId !== 'ALL') query.hotelId = filters.hotelId;
+    if (Array.isArray(filters.hotelIds)) query.hotelId = { $in: filters.hotelIds };
+    else if (filters.hotelId && filters.hotelId !== 'ALL') query.hotelId = filters.hotelId;
+    if (filters.ownerId) query.ownerId = filters.ownerId;
     if (filters.roomType && filters.roomType !== 'ALL') query.roomType = filters.roomType;
     if (filters.status && filters.status !== 'ALL') query.roomStatus = filters.status;
     if (filters.minCapacity) query.roomCapacity = { $gte: Number(filters.minCapacity) };
@@ -216,6 +392,7 @@ export class CloudHybridStore {
     const now = new Date().toISOString();
     const doc = {
       ...roomPayload,
+      ownerId: hotel.ownerId || DEFAULT_DEMO_OWNER_ID,
       hotelName: hotel.name,
       stayCategory: hotel.stayCategory || 'Hotel',
       zone: hotel.zone,
@@ -289,7 +466,12 @@ export class CloudHybridStore {
 
   async listReservations(filters = {}) {
     let query = this.supabaseAdmin.from('reservations').select('*').order('created_at', { ascending: false });
-    if (filters.hotelId && filters.hotelId !== 'ALL') query = query.eq('hotel_id', filters.hotelId);
+    if (Array.isArray(filters.hotelIds)) {
+      if (filters.hotelIds.length === 0) return [];
+      query = query.in('hotel_id', filters.hotelIds);
+    } else if (filters.hotelId && filters.hotelId !== 'ALL') {
+      query = query.eq('hotel_id', filters.hotelId);
+    }
     if (filters.userId) query = query.eq('user_id', filters.userId);
     if (filters.bookingStatus && filters.bookingStatus !== 'ALL') query = query.eq('booking_status', filters.bookingStatus);
 
@@ -582,7 +764,12 @@ export class CloudHybridStore {
 
   async listWaitlist(filters = {}) {
     let query = this.supabaseAdmin.from('waitlist_entries').select('*').order('created_at', { ascending: false });
-    if (filters.hotelId && filters.hotelId !== 'ALL') query = query.eq('hotel_id', filters.hotelId);
+    if (Array.isArray(filters.hotelIds)) {
+      if (filters.hotelIds.length === 0) return [];
+      query = query.in('hotel_id', filters.hotelIds);
+    } else if (filters.hotelId && filters.hotelId !== 'ALL') {
+      query = query.eq('hotel_id', filters.hotelId);
+    }
     if (filters.userId) query = query.eq('user_id', filters.userId);
     const { data, error } = await query;
     if (error) throw new AppError(500, error.message, 'SUPABASE_ERROR');
@@ -754,7 +941,12 @@ export class CloudHybridStore {
       .select('*')
       .order('created_at', { ascending: false })
       .limit(Math.min(200, Number(filters.limit || 60)));
-    if (filters.hotelId && filters.hotelId !== 'ALL') query = query.eq('hotel_id', filters.hotelId);
+    if (Array.isArray(filters.hotelIds)) {
+      if (filters.hotelIds.length === 0) return [];
+      query = query.in('hotel_id', filters.hotelIds);
+    } else if (filters.hotelId && filters.hotelId !== 'ALL') {
+      query = query.eq('hotel_id', filters.hotelId);
+    }
     if (filters.action && filters.action !== 'ALL') query = query.eq('action', filters.action);
     const { data, error } = await query;
     if (error) throw new AppError(500, error.message, 'SUPABASE_ERROR');
@@ -771,6 +963,125 @@ export class CloudHybridStore {
       ipAddress: row.ip_address,
       createdAt: row.created_at
     }));
+  }
+
+  async recordActivityEvent(event) {
+    const hotel = event.hotelId ? await this.getHotel(event.hotelId).catch(() => null) : null;
+    const record = {
+      id: `evt-${crypto.randomUUID().slice(0, 10)}`,
+      hotelId: event.hotelId || '',
+      ownerId: event.ownerId || hotel?.ownerId || DEFAULT_DEMO_OWNER_ID,
+      roomId: event.roomId || '',
+      roomNumber: event.roomNumber || event.roomId || '',
+      guestId: event.guestId || '',
+      guestName: event.guestName || 'Guest',
+      guestEmail: event.guestEmail || '',
+      eventType: event.eventType,
+      summary: event.summary || '',
+      amount: event.amount !== undefined && event.amount !== null ? Number(event.amount) : null,
+      createdAt: event.createdAt || new Date().toISOString()
+    };
+
+    this.activityCache.unshift(record);
+    if (this.activityCache.length > 400) {
+      this.activityCache = this.activityCache.slice(0, 400);
+    }
+
+    const { error } = await this.supabaseAdmin.from('hotel_activity_events').insert({
+      id: record.id,
+      hotel_id: record.hotelId,
+      owner_id: record.ownerId,
+      room_id: record.roomId,
+      room_number: record.roomNumber,
+      guest_id: record.guestId,
+      guest_name: record.guestName,
+      guest_email: record.guestEmail,
+      event_type: record.eventType,
+      summary: record.summary,
+      amount: record.amount,
+      created_at: record.createdAt
+    });
+
+    if (error && isSchemaDriftError(error)) {
+      await this.appendAuditLog({
+        actorId: record.guestId || 'guest',
+        actorEmail: record.guestEmail || 'guest@aetherstay.cloud',
+        actorRole: 'guest',
+        action: 'HOTEL_ACTIVITY_EVENT',
+        entityType: 'activity',
+        entityId: record.id,
+        hotelId: record.hotelId,
+        metadata: { activityEvent: record }
+      });
+    }
+    return record;
+  }
+
+  async listActivityEvents(filters = {}) {
+    const merged = new Map();
+    const limit = Math.min(200, Number(filters.limit || 80));
+
+    let query = this.supabaseAdmin
+      .from('hotel_activity_events')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(limit);
+    if (filters.ownerId) query = query.eq('owner_id', filters.ownerId);
+    if (Array.isArray(filters.hotelIds)) {
+      if (filters.hotelIds.length === 0) return [];
+      query = query.in('hotel_id', filters.hotelIds);
+    } else if (filters.hotelId && filters.hotelId !== 'ALL') {
+      query = query.eq('hotel_id', filters.hotelId);
+    }
+    if (filters.eventType && filters.eventType !== 'ALL') {
+      query = query.eq('event_type', filters.eventType);
+    }
+
+    const { data, error } = await query;
+    if (!error && Array.isArray(data)) {
+      for (const row of data) {
+        merged.set(row.id, {
+          id: row.id,
+          hotelId: row.hotel_id,
+          ownerId: row.owner_id,
+          roomId: row.room_id || '',
+          roomNumber: row.room_number || row.room_id || '',
+          guestId: row.guest_id || '',
+          guestName: row.guest_name || 'Guest',
+          guestEmail: row.guest_email || '',
+          eventType: row.event_type,
+          summary: row.summary || '',
+          amount: row.amount !== null && row.amount !== undefined ? Number(row.amount) : null,
+          createdAt: row.created_at
+        });
+      }
+    } else if (error && isSchemaDriftError(error)) {
+      const { data: auditFallback } = await this.supabaseAdmin
+        .from('audit_logs')
+        .select('metadata')
+        .eq('action', 'HOTEL_ACTIVITY_EVENT')
+        .order('created_at', { ascending: false })
+        .limit(200);
+      for (const row of auditFallback || []) {
+        const ev = row.metadata?.activityEvent;
+        if (ev?.id) merged.set(ev.id, ev);
+      }
+    }
+
+    for (const cached of this.activityCache) {
+      if (!merged.has(cached.id)) merged.set(cached.id, cached);
+    }
+
+    let items = Array.from(merged.values());
+    if (filters.ownerId) items = items.filter((e) => e.ownerId === filters.ownerId);
+    if (Array.isArray(filters.hotelIds)) {
+      const allowed = new Set(filters.hotelIds);
+      items = items.filter((e) => allowed.has(e.hotelId));
+    }
+    if (filters.hotelId && filters.hotelId !== 'ALL') items = items.filter((e) => e.hotelId === filters.hotelId);
+    if (filters.eventType && filters.eventType !== 'ALL') items = items.filter((e) => e.eventType === filters.eventType);
+    items.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    return items.slice(0, limit);
   }
 
   async recordTelemetry(event) {
@@ -1198,7 +1509,7 @@ export class CloudHybridStore {
     for (const entry of candidates || []) {
       let msg = null;
       if (entry.alert_on_price_drop && entry.target_max_price && updatedRoom.pricePerNight <= Number(entry.target_max_price)) {
-        msg = `Price dropped to $${updatedRoom.pricePerNight}/night!`;
+        msg = `Price dropped to ₹${updatedRoom.pricePerNight}/night!`;
       } else if (entry.alert_on_available && updatedRoom.roomStatus === 'Available') {
         msg = `Room ${updatedRoom.roomId} is now Available for booking.`;
       }

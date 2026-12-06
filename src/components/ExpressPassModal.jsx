@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   CalendarPlus,
   CheckCircle2,
@@ -9,9 +9,17 @@ import {
   ShieldCheck,
   X
 } from 'lucide-react';
+import {
+  motion,
+  useMotionTemplate,
+  useMotionValue,
+  useSpring,
+  useTransform
+} from 'framer-motion';
 import { apiRequest } from '../services/apiClient.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { buildShareableTripSummary, downloadCalendarIcs } from '../utils/tripExport.js';
+import { MagicConfetti } from './MagicConfetti.jsx';
 
 const ARRIVAL_WINDOWS = ['12:00 - 14:00', '14:00 - 16:00', '16:00 - 18:00', '18:00 - 21:00', '21:00+'];
 
@@ -74,6 +82,26 @@ function QrVectorBadge({ value }) {
 export function ExpressPassModal({ reservation, onClose, onUpdated, onDownloadPass }) {
   const { addToast } = useToast();
   const [savingWindow, setSavingWindow] = useState(false);
+  const [celebrateKey, setCelebrateKey] = useState(0);
+  const [foilActive, setFoilActive] = useState(false);
+
+  const normX = useMotionValue(0);
+  const normY = useMotionValue(0);
+  const foilX = useMotionValue(260);
+  const foilY = useMotionValue(120);
+
+  const smoothX = useSpring(normX, { stiffness: 260, damping: 24 });
+  const smoothY = useSpring(normY, { stiffness: 260, damping: 24 });
+  const rotateY = useTransform(smoothX, [-0.5, 0.5], [-4.5, 4.5]);
+  const rotateX = useTransform(smoothY, [-0.5, 0.5], [4.5, -4.5]);
+
+  const iridescentSheen = useMotionTemplate`radial-gradient(380px circle at ${foilX}px ${foilY}px, rgba(204, 251, 241, 0.42), rgba(186, 230, 253, 0.34) 30%, rgba(237, 233, 254, 0.3) 56%, rgba(255, 237, 213, 0.2) 78%, transparent 90%)`;
+
+  useEffect(() => {
+    if (reservation && (reservation.bookingStatus === 'Confirmed' || reservation.bookingStatus === 'CheckedIn')) {
+      setCelebrateKey((prev) => prev + 1);
+    }
+  }, [reservation]);
 
   if (!reservation) return null;
 
@@ -82,6 +110,17 @@ export function ExpressPassModal({ reservation, onClose, onUpdated, onDownloadPa
     arrivalWindow: '14:00 - 16:00',
     idVerified: true,
     roomReadiness: reservation.bookingStatus === 'CheckedIn' ? 'READY' : 'PREPARING'
+  };
+
+  const handlePassPointerMove = (e) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    foilX.set(x);
+    foilY.set(y);
+    normX.set(x / rect.width - 0.5);
+    normY.set(y / rect.height - 0.5);
   };
 
   const handleArrivalChange = async (nextWindow) => {
@@ -110,7 +149,15 @@ export function ExpressPassModal({ reservation, onClose, onUpdated, onDownloadPa
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pass-modal-title">
-      <div className="modal-panel" style={{ maxWidth: '610px' }}>
+      <motion.div
+        className="modal-panel"
+        style={{ maxWidth: '610px', position: 'relative' }}
+        initial={{ opacity: 0, scale: 0.94, y: 14 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ type: 'spring', stiffness: 320, damping: 24 }}
+      >
+        <MagicConfetti triggerKey={celebrateKey} />
+
         <div className="modal-header">
           <div>
             <h2 id="pass-modal-title" style={{ fontSize: '1.24rem' }}>Zero-Queue Digital Express Check-In Pass</h2>
@@ -123,7 +170,24 @@ export function ExpressPassModal({ reservation, onClose, onUpdated, onDownloadPa
           </button>
         </div>
 
-        <div className="boarding-pass-shell spotlight-card">
+        <motion.div
+          className="boarding-pass-shell"
+          style={{ transformPerspective: 1100, rotateX, rotateY }}
+          onPointerMove={handlePassPointerMove}
+          onPointerEnter={() => setFoilActive(true)}
+          onPointerLeave={() => {
+            setFoilActive(false);
+            normX.set(0);
+            normY.set(0);
+          }}
+        >
+          <motion.div
+            className="boarding-foil-sheen"
+            aria-hidden="true"
+            animate={{ opacity: foilActive ? 1 : 0.35 }}
+            transition={{ duration: 0.25 }}
+            style={{ background: iridescentSheen }}
+          />
           <div className="boarding-pass-iridescent" />
           <div className="boarding-pass-header shimmer-foil">
             <div>
@@ -138,12 +202,16 @@ export function ExpressPassModal({ reservation, onClose, onUpdated, onDownloadPa
               </div>
             </div>
 
-            <div className="boarding-qr-box">
+            <motion.div
+              className="boarding-qr-box"
+              whileHover={{ scale: 1.07, rotate: -1.5 }}
+              transition={{ type: 'spring', stiffness: 340, damping: 20 }}
+            >
               <QrVectorBadge value={`${reservation.reservationId}:${passInfo.code}`} />
-            </div>
+            </motion.div>
           </div>
 
-          <div style={{ padding: '18px 22px 10px', display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+          <div style={{ padding: '18px 22px 10px', display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px', position: 'relative', zIndex: 2 }}>
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
               <span className={`status-badge ${passInfo.roomReadiness === 'READY' ? 'status-available' : 'status-waiting'}`}>
                 <CheckCircle2 size={12} />
@@ -184,8 +252,8 @@ export function ExpressPassModal({ reservation, onClose, onUpdated, onDownloadPa
             <span className="ticket-notch right" />
           </div>
 
-          <div style={{ padding: '10px 22px 20px' }}>
-            <div className="breakdown-card" style={{ background: '#faf9f6' }}>
+          <div style={{ padding: '10px 22px 20px', position: 'relative', zIndex: 2 }}>
+            <div className="breakdown-card" style={{ background: 'rgba(251, 251, 253, 0.92)' }}>
               <div className="breakdown-row">
                 <span>Guest</span>
                 <strong>{reservation.guestName}</strong>
@@ -199,20 +267,20 @@ export function ExpressPassModal({ reservation, onClose, onUpdated, onDownloadPa
                 <strong className="mono">{reservation.checkInDate} → {reservation.checkOutDate}</strong>
               </div>
               <div className="breakdown-row">
-                <span>Rate ({reservation.nights} nights × ${Number(reservation.effectivePricePerNight).toFixed(2)})</span>
-                <span className="mono">${Number(reservation.roomSubtotal).toFixed(2)}</span>
+                <span>Rate ({reservation.nights} nights × ₹{Number(reservation.effectivePricePerNight).toFixed(2)})</span>
+                <span className="mono">₹{Number(reservation.roomSubtotal).toFixed(2)}</span>
               </div>
               <div className="breakdown-row">
                 <span>Taxes & Service Fee</span>
-                <span className="mono">${Number(reservation.taxesAndFees).toFixed(2)}</span>
+                <span className="mono">₹{Number(reservation.taxesAndFees).toFixed(2)}</span>
               </div>
               <div className="breakdown-total">
                 <span>Total Amount</span>
-                <span className="mono" style={{ color: '#0f766e' }}>${Number(reservation.totalAmount).toFixed(2)}</span>
+                <span className="mono" style={{ color: '#0f766e' }}>₹{Number(reservation.totalAmount).toFixed(2)}</span>
               </div>
             </div>
           </div>
-        </div>
+        </motion.div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: '8px', marginTop: '16px' }}>
           <button type="button" className="btn btn-secondary btn-sm" onClick={handleCopySummary}>
@@ -239,7 +307,7 @@ export function ExpressPassModal({ reservation, onClose, onUpdated, onDownloadPa
             <span>Download Pass</span>
           </button>
         </div>
-      </div>
+      </motion.div>
     </div>
   );
 }

@@ -51,7 +51,7 @@ export function calculateHotelOccupancy({ rooms, reservations, hotelId, checkIn,
   };
 }
 
-export async function buildAnalyticsReport({ store, hotelId = 'ALL' }) {
+export async function buildAnalyticsReport({ store, hotelId = 'ALL', hotelIds = null }) {
   const [hotels, allRooms, allReservations, allWaitlist, telemetry] = await Promise.all([
     store.listHotels(),
     store.listRooms({}),
@@ -60,14 +60,16 @@ export async function buildAnalyticsReport({ store, hotelId = 'ALL' }) {
     store.listTelemetry(200)
   ]);
 
-  const targetHotels = hotelId && hotelId !== 'ALL' ? hotels.filter((h) => h.hotelId === hotelId) : hotels;
-  const scopedRooms = hotelId && hotelId !== 'ALL' ? allRooms.filter((r) => r.hotelId === hotelId) : allRooms;
-  const scopedReservations = hotelId && hotelId !== 'ALL'
-    ? allReservations.filter((r) => r.hotelId === hotelId)
-    : allReservations;
-  const scopedWaitlist = hotelId && hotelId !== 'ALL'
-    ? allWaitlist.filter((w) => w.hotelId === hotelId)
-    : allWaitlist;
+  const allowedSet = Array.isArray(hotelIds) ? new Set(hotelIds) : null;
+  const targetHotels = hotelId && hotelId !== 'ALL'
+    ? hotels.filter((h) => h.hotelId === hotelId && (!allowedSet || allowedSet.has(h.hotelId)))
+    : allowedSet
+      ? hotels.filter((h) => allowedSet.has(h.hotelId))
+      : hotels;
+  const targetHotelIdSet = new Set(targetHotels.map((h) => h.hotelId));
+  const scopedRooms = allRooms.filter((r) => targetHotelIdSet.has(r.hotelId));
+  const scopedReservations = allReservations.filter((r) => targetHotelIdSet.has(r.hotelId));
+  const scopedWaitlist = allWaitlist.filter((w) => targetHotelIdSet.has(w.hotelId));
 
   const recognizedReservations = scopedReservations.filter((r) => r.bookingStatus !== 'Cancelled');
   const totalRevenue = roundCurrency(recognizedReservations.reduce((sum, r) => sum + Number(r.totalAmount || 0), 0));
@@ -197,7 +199,7 @@ export async function buildAnalyticsReport({ store, hotelId = 'ALL' }) {
       adr,
       revpar,
       waitlistWaiting: scopedWaitlist.filter((w) => w.status === 'Waiting').length,
-      waitlistNotified: scopedWaitlist.filter((w) => w.status === 'Notified').length
+      waitlistNotified: scopedWaitlist.filter((w) => w.status === 'Notified' || w.status === 'promoted').length
     },
     byProperty,
     byRoomType,

@@ -7,6 +7,7 @@ import { calculateNights, datesOverlap } from '../utils/dates.js';
 import { buildStayPriceBreakdown, computeDynamicPricing } from '../utils/pricing.js';
 import { buildExpressCheckIn } from '../utils/expressPass.js';
 import { calculateHotelOccupancy } from '../services/hotelAnalyticsService.js';
+import { assertHotelOwnership, resolveAdminHotelScope } from '../utils/ownership.js';
 import { waitlistCreateSchema } from '../validators/schemas.js';
 
 export const waitlistRouter = Router();
@@ -20,6 +21,9 @@ waitlistRouter.get('/', authenticate(), async (req, res, next) => {
     if (req.user.role === 'guest') {
       filters.userId = req.user.id;
       filters.guestEmail = req.user.email;
+    } else if (req.user.role === 'admin') {
+      const scopeInfo = await resolveAdminHotelScope(store, req.user, filters.hotelId);
+      filters.hotelIds = scopeInfo.hotelIds;
     }
     const entries = await store.listWaitlist(filters);
     return res.json({ waitlist: entries });
@@ -74,6 +78,18 @@ waitlistRouter.post('/', authenticate(), async (req, res, next) => {
       },
       ipAddress: req.ip
     });
+
+    await store.recordActivityEvent?.({
+      hotelId: entry.hotelId,
+      ownerId: hotel.ownerId,
+      roomId: entry.roomId || '',
+      roomNumber: entry.roomId || entry.roomType || '',
+      guestId: req.user.id,
+      guestName: entry.guestName,
+      guestEmail: entry.guestEmail,
+      eventType: 'WAITLIST_JOINED',
+      summary: `Joined waitlist for ${entry.roomId || entry.roomType || 'Any room'} (${entry.checkInDate} → ${entry.checkOutDate})`
+    }).catch(() => {});
 
     return res.status(201).json({ entry });
   } catch (err) {
@@ -139,7 +155,8 @@ waitlistRouter.post('/:waitlistId/claim', authenticate(), async (req, res, next)
     const pricing = computeDynamicPricing({
       basePricePerNight: baseRate,
       occupancyRate: occupancy.occupancyRate,
-      enabled: config.enableDynamicPricing && hotel.occupancyPricingEnabled
+      enabled: config.enableDynamicPricing && hotel.occupancyPricingEnabled,
+      yieldAutopilot: hotel.yieldAutopilot
     });
     const breakdown = buildStayPriceBreakdown({
       basePricePerNight: baseRate,
@@ -186,6 +203,19 @@ waitlistRouter.post('/:waitlistId/claim', authenticate(), async (req, res, next)
       ipAddress: req.ip
     });
 
+    await store.recordActivityEvent?.({
+      hotelId: entry.hotelId,
+      ownerId: hotel.ownerId,
+      roomId: created.roomId,
+      roomNumber: created.roomId,
+      guestId: req.user.id,
+      guestName: created.guestName,
+      guestEmail: created.guestEmail,
+      eventType: 'WAITLIST_CLAIMED',
+      summary: `Claimed waitlist promotion for ${created.roomId} (${created.reservationId})`,
+      amount: created.totalAmount
+    }).catch(() => {});
+
     return res.status(201).json({
       message: `Claimed promoted room ${created.roomId} with reservation ${created.reservationId}.`,
       reservation: {
@@ -205,6 +235,12 @@ waitlistRouter.post('/:waitlistId/claim', authenticate(), async (req, res, next)
 waitlistRouter.delete('/:waitlistId', authenticate(), async (req, res, next) => {
   try {
     const store = getDataStore();
+    if (req.user.role === 'admin') {
+      const existing = await store.getWaitlistEntry(req.params.waitlistId);
+      if (existing) {
+        await assertHotelOwnership(store, req.user, existing.hotelId);
+      }
+    }
     const cancelled = await store.cancelWaitlistEntry(req.params.waitlistId, req.user);
     return res.json({ entry: cancelled });
   } catch (err) {

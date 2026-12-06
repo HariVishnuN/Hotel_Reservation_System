@@ -25,6 +25,8 @@ import { Breadcrumbs } from '../components/Breadcrumbs.jsx';
 import { TableSkeletonRows } from '../components/Skeletons.jsx';
 import { AnimatedNumber } from '../components/AnimatedNumber.jsx';
 import { ExpressPassModal } from '../components/ExpressPassModal.jsx';
+import { MagicConfetti } from '../components/MagicConfetti.jsx';
+import { TiltSpotlightCard } from '../components/TiltSpotlightCard.jsx';
 
 function badgeClass(status) {
   return `status-badge status-${String(status || '').toLowerCase().replace(/\s+/g, '')}`;
@@ -57,6 +59,7 @@ export function BookingsPage({
   const [newCheckIn, setNewCheckIn] = useState('');
   const [newCheckOut, setNewCheckOut] = useState('');
   const [nowMs, setNowMs] = useState(Date.now());
+  const [claimCelebrateKey, setClaimCelebrateKey] = useState(0);
 
   useEffect(() => {
     const hasPromoted = (waitlist || []).some((w) => w.status === 'promoted' && w.holdExpiresAt);
@@ -104,7 +107,7 @@ export function BookingsPage({
         }
       });
       addToast(
-        `Dates updated to ${res.reservation.checkInDate} → ${res.reservation.checkOutDate} (Total $${Number(res.reservation.totalAmount).toFixed(2)}).`,
+        `Dates updated to ${res.reservation.checkInDate} → ${res.reservation.checkOutDate} (Total ₹${Number(res.reservation.totalAmount).toFixed(2)}).`,
         { title: 'Stay Dates Modified' }
       );
       setModifyTarget(null);
@@ -130,10 +133,10 @@ export function BookingsPage({
       `Check-Out      : ${res.checkOutDate}`,
       `Nights         : ${res.nights} (${res.guestsCount} guest(s))`,
       '----------------------------------------------------',
-      `Effective Rate : $${Number(res.effectivePricePerNight).toFixed(2)} / night`,
-      `Room Subtotal  : $${Number(res.roomSubtotal).toFixed(2)}`,
-      `Taxes & Fees   : $${Number(res.taxesAndFees).toFixed(2)}`,
-      `Total Amount   : $${Number(res.totalAmount).toFixed(2)}`,
+      `Effective Rate : ₹${Number(res.effectivePricePerNight).toFixed(2)} / night`,
+      `Room Subtotal  : ₹${Number(res.roomSubtotal).toFixed(2)}`,
+      `Taxes & Fees   : ₹${Number(res.taxesAndFees).toFixed(2)}`,
+      `Total Amount   : ₹${Number(res.totalAmount).toFixed(2)}`,
       '===================================================='
     ].join('\n');
 
@@ -174,6 +177,7 @@ export function BookingsPage({
     setBusyId(waitlistId);
     try {
       const res = await apiRequest(`/api/waitlist/${waitlistId}/claim`, { method: 'POST' });
+      setClaimCelebrateKey((prev) => prev + 1);
       addToast(res.message || 'Promoted waitlist room claimed & confirmed!', {
         title: 'Priority Hold Claimed'
       });
@@ -196,7 +200,8 @@ export function BookingsPage({
   };
 
   return (
-    <div className="page-transition" style={{ display: 'flex', flexDirection: 'column', gap: '22px' }}>
+    <div className="page-transition" style={{ display: 'flex', flexDirection: 'column', gap: '22px', position: 'relative' }}>
+      <MagicConfetti triggerKey={claimCelebrateKey} />
       <Breadcrumbs items={[{ label: 'My Stays, Digital Passes & Perks' }]} />
 
       {loyalty && (
@@ -263,9 +268,9 @@ export function BookingsPage({
               const isCancelled = res.bookingStatus === 'Cancelled';
 
               return (
-                <div
+                <TiltSpotlightCard
                   key={res.reservationId}
-                  className="luxury-card-hover spotlight-card"
+                  className="card"
                   style={{
                     border: '1px solid var(--border-light)',
                     borderRadius: '18px',
@@ -321,8 +326,8 @@ export function BookingsPage({
                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '10px' }}>
                       <div style={{ textAlign: 'right' }}>
                         <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Total Confirmed</div>
-                        <div style={{ fontFamily: 'var(--font-display)', fontWeight: 800, fontSize: '1.2rem' }}>
-                          ${Number(res.totalAmount).toFixed(2)}
+                        <div className="mono" style={{ fontFamily: 'var(--font-display)', fontWeight: 800, fontSize: '1.2rem' }}>
+                          ₹{Number(res.totalAmount).toFixed(2)}
                         </div>
                       </div>
 
@@ -372,7 +377,7 @@ export function BookingsPage({
                       </div>
                     </div>
                   </div>
-                </div>
+                </TiltSpotlightCard>
               );
             })}
           </div>
@@ -414,8 +419,8 @@ export function BookingsPage({
                     <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>
                       {entry.roomTitle} • {entry.hotelId}
                     </div>
-                    <div style={{ fontSize: '0.79rem', color: 'var(--text-muted)' }}>
-                      {entry.hotelCity} ({entry.hotelZone}) • ${entry.currentPricePerNight}/night • {entry.roomStatus}
+                    <div className="mono" style={{ fontSize: '0.79rem', color: 'var(--text-muted)' }}>
+                      {entry.hotelCity} ({entry.hotelZone}) • ₹{entry.currentPricePerNight}/night • {entry.roomStatus}
                     </div>
                     {entry.lastAlertMessage && (
                       <div style={{ fontSize: '0.79rem', color: '#047857', fontWeight: 600, marginTop: '4px', display: 'flex', alignItems: 'center', gap: '5px' }}>

@@ -60,6 +60,10 @@ export const config = {
     bookingMaxRequests: Number(process.env.BOOKING_RATE_LIMIT_MAX || 15)
   },
   enableDynamicPricing: (process.env.ENABLE_DYNAMIC_PRICING || 'true').toLowerCase() === 'true',
+  roleAccessCodes: {
+    admin: (process.env.ADMIN_ACCESS_CODE || 'AETHER-ADMIN-2026').trim(),
+    staff: (process.env.STAFF_ACCESS_CODE || 'AETHER-STAFF-2026').trim()
+  },
   waitlistWebhookUrl: process.env.WAITLIST_WEBHOOK_URL || '',
   otp: {
     expirySeconds: Number(process.env.OTP_EXPIRY_SECONDS || 300),

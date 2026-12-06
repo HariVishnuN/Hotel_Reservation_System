@@ -8,6 +8,7 @@ import { calculateNights } from '../utils/dates.js';
 import { buildStayPriceBreakdown, computeDynamicPricing } from '../utils/pricing.js';
 import { calculateHotelOccupancy } from '../services/hotelAnalyticsService.js';
 import { buildExpressCheckIn } from '../utils/expressPass.js';
+import { assertHotelOwnership, resolveAdminHotelScope } from '../utils/ownership.js';
 import {
   createReservationSchema,
   expressCheckInSchema,
@@ -42,6 +43,9 @@ reservationRouter.get('/', authenticate(), async (req, res, next) => {
     if (req.user.role === 'guest') {
       filters.userId = req.user.id;
       filters.guestEmail = req.user.email;
+    } else if (req.user.role === 'admin') {
+      const scopeInfo = await resolveAdminHotelScope(store, req.user, filters.hotelId);
+      filters.hotelIds = scopeInfo.hotelIds;
     }
 
     const [reservations, hotels, rooms] = await Promise.all([
@@ -121,7 +125,8 @@ reservationRouter.post('/stress-test', authenticate(), async (req, res, next) =>
     const pricing = computeDynamicPricing({
       basePricePerNight: baseRate,
       occupancyRate: occupancy.occupancyRate,
-      enabled: config.enableDynamicPricing && hotel.occupancyPricingEnabled
+      enabled: config.enableDynamicPricing && hotel.occupancyPricingEnabled,
+      yieldAutopilot: hotel.yieldAutopilot
     });
     const breakdown = buildStayPriceBreakdown({
       basePricePerNight: baseRate,
@@ -304,7 +309,8 @@ reservationRouter.post('/', authenticate(), bookingLimiter, async (req, res, nex
     const pricing = computeDynamicPricing({
       basePricePerNight: baseRate,
       occupancyRate: occupancy.occupancyRate,
-      enabled: config.enableDynamicPricing && hotel.occupancyPricingEnabled
+      enabled: config.enableDynamicPricing && hotel.occupancyPricingEnabled,
+      yieldAutopilot: hotel.yieldAutopilot
     });
 
     const breakdown = buildStayPriceBreakdown({
@@ -355,6 +361,19 @@ reservationRouter.post('/', authenticate(), bookingLimiter, async (req, res, nex
       },
       ipAddress: req.ip
     });
+
+    await store.recordActivityEvent?.({
+      hotelId: created.hotelId,
+      ownerId: hotel.ownerId,
+      roomId: created.roomId,
+      roomNumber: created.roomId,
+      guestId: req.user.id,
+      guestName: created.guestName,
+      guestEmail: created.guestEmail,
+      eventType: 'BOOKING_CREATED',
+      summary: `Booked ${created.roomType} ${created.roomId} · ${created.nights}n (${created.checkInDate} → ${created.checkOutDate})`,
+      amount: created.totalAmount
+    }).catch(() => {});
 
     return res.status(201).json({
       message: 'Reservation confirmed atomically.',
@@ -419,7 +438,8 @@ reservationRouter.patch('/:reservationId/dates', authenticate(), async (req, res
     const pricing = computeDynamicPricing({
       basePricePerNight: baseRate,
       occupancyRate: occupancy.occupancyRate,
-      enabled: config.enableDynamicPricing && hotel.occupancyPricingEnabled
+      enabled: config.enableDynamicPricing && hotel.occupancyPricingEnabled,
+      yieldAutopilot: hotel.yieldAutopilot
     });
 
     const breakdown = buildStayPriceBreakdown({
@@ -484,6 +504,9 @@ reservationRouter.patch('/:reservationId/cancel', authenticate(), async (req, re
     if (req.user.role === 'guest' && existing.userId !== req.user.id && existing.guestEmail !== req.user.email) {
       return res.status(403).json({ error: 'You can only cancel your own reservations.' });
     }
+    if (req.user.role === 'admin' && existing.userId !== req.user.id) {
+      await assertHotelOwnership(store, req.user, existing.hotelId);
+    }
 
     const result = await store.updateReservationStatus(req.params.reservationId, 'Cancelled');
     await store.appendAuditLog({
@@ -501,6 +524,31 @@ reservationRouter.patch('/:reservationId/cancel', authenticate(), async (req, re
       ipAddress: req.ip
     });
 
+    await store.recordActivityEvent?.({
+      hotelId: existing.hotelId,
+      roomId: existing.roomId,
+      roomNumber: existing.roomId,
+      guestId: existing.userId || req.user.id,
+      guestName: existing.guestName,
+      guestEmail: existing.guestEmail,
+      eventType: 'BOOKING_CANCELLED',
+      summary: `Cancelled booking ${existing.reservationId} (${existing.roomId})`,
+      amount: existing.totalAmount
+    }).catch(() => {});
+
+    for (const promoted of result.notifiedWaitlist || []) {
+      await store.recordActivityEvent?.({
+        hotelId: promoted.hotelId,
+        roomId: promoted.roomId || existing.roomId,
+        roomNumber: promoted.roomId || existing.roomId,
+        guestId: promoted.userId,
+        guestName: promoted.guestName,
+        guestEmail: promoted.guestEmail,
+        eventType: 'WAITLIST_PROMOTED',
+        summary: `Priority hold sent for ${promoted.roomId || existing.roomId} (${promoted.waitlistId})`
+      }).catch(() => {});
+    }
+
     return res.json(result);
   } catch (err) {
     return next(err);
@@ -510,6 +558,11 @@ reservationRouter.patch('/:reservationId/cancel', authenticate(), async (req, re
 reservationRouter.patch('/:reservationId/check-in', authenticate(), requireRole('staff', 'admin'), async (req, res, next) => {
   try {
     const store = getDataStore();
+    const existing = await store.getReservation(req.params.reservationId);
+    if (!existing) {
+      return res.status(404).json({ error: `Reservation ${req.params.reservationId} not found.` });
+    }
+    await assertHotelOwnership(store, req.user, existing.hotelId);
     const result = await store.updateReservationStatus(req.params.reservationId, 'CheckedIn');
     await store.appendAuditLog({
       actorId: req.user.id,
@@ -531,6 +584,11 @@ reservationRouter.patch('/:reservationId/check-in', authenticate(), requireRole(
 reservationRouter.patch('/:reservationId/check-out', authenticate(), requireRole('staff', 'admin'), async (req, res, next) => {
   try {
     const store = getDataStore();
+    const existing = await store.getReservation(req.params.reservationId);
+    if (!existing) {
+      return res.status(404).json({ error: `Reservation ${req.params.reservationId} not found.` });
+    }
+    await assertHotelOwnership(store, req.user, existing.hotelId);
     const result = await store.updateReservationStatus(req.params.reservationId, 'CheckedOut');
     await store.appendAuditLog({
       actorId: req.user.id,
@@ -546,6 +604,18 @@ reservationRouter.patch('/:reservationId/check-out', authenticate(), requireRole
       },
       ipAddress: req.ip
     });
+    for (const promoted of result.notifiedWaitlist || []) {
+      await store.recordActivityEvent?.({
+        hotelId: promoted.hotelId,
+        roomId: promoted.roomId || result.reservation.roomId,
+        roomNumber: promoted.roomId || result.reservation.roomId,
+        guestId: promoted.userId,
+        guestName: promoted.guestName,
+        guestEmail: promoted.guestEmail,
+        eventType: 'WAITLIST_PROMOTED',
+        summary: `Priority hold sent for ${promoted.roomId || result.reservation.roomId} (${promoted.waitlistId})`
+      }).catch(() => {});
+    }
     return res.json(result);
   } catch (err) {
     return next(err);
@@ -579,6 +649,7 @@ reservationRouter.patch('/:reservationId/express-checkin', authenticate(), async
       metadata: updated.expressCheckIn,
       ipAddress: req.ip
     });
+
     return res.json({ reservation: updated, expressCheckIn: updated.expressCheckIn });
   } catch (err) {
     return next(err);
@@ -592,6 +663,7 @@ reservationRouter.patch('/:reservationId/verify-express-pass', authenticate(), r
     if (!existing) {
       return res.status(404).json({ error: `Reservation ${req.params.reservationId} not found.` });
     }
+    await assertHotelOwnership(store, req.user, existing.hotelId);
 
     let statusResult = { reservation: existing, notifiedWaitlist: [] };
     if (existing.bookingStatus === 'Confirmed') {
@@ -619,6 +691,18 @@ reservationRouter.patch('/:reservationId/verify-express-pass', authenticate(), r
       },
       ipAddress: req.ip
     });
+
+    await store.recordActivityEvent?.({
+      hotelId: updated.hotelId,
+      roomId: updated.roomId,
+      roomNumber: updated.roomId,
+      guestId: updated.userId,
+      guestName: updated.guestName,
+      guestEmail: updated.guestEmail,
+      eventType: 'EXPRESS_CHECKIN_VERIFIED',
+      summary: `Express Pass ${updated.expressCheckIn?.code || updated.reservationId} verified at desk`,
+      amount: updated.totalAmount
+    }).catch(() => {});
 
     return res.json({
       message: `Express Pass ${updated.expressCheckIn?.code} verified.`,

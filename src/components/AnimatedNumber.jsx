@@ -1,38 +1,41 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { animate } from 'framer-motion';
 
-export function AnimatedNumber({ value, decimals = 0, duration = 550, prefix = '', suffix = '' }) {
+export function AnimatedNumber({ value, decimals = 0, duration = 0.65, prefix = '', suffix = '' }) {
   const numeric = Number(value) || 0;
+  const prevRef = useRef(0);
   const [display, setDisplay] = useState(numeric);
 
   useEffect(() => {
     const prefersReduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
     if (prefersReduced) {
+      prevRef.current = numeric;
       setDisplay(numeric);
       return undefined;
     }
 
-    let rafId;
-    const startVal = 0;
-    const startTime = performance.now();
-
-    const step = (now) => {
-      const elapsed = now - startTime;
-      const progress = Math.min(1, elapsed / duration);
-      const eased = 1 - Math.pow(1 - progress, 3);
-      const current = startVal + (numeric - startVal) * eased;
-      setDisplay(current);
-      if (progress < 1) {
-        rafId = requestAnimationFrame(step);
+    const durationSec = duration > 10 ? duration / 1000 : duration;
+    const fromVal = prevRef.current;
+    const controls = animate(fromVal, numeric, {
+      duration: durationSec,
+      ease: [0.22, 1, 0.36, 1],
+      onUpdate(latest) {
+        setDisplay(latest);
+      },
+      onComplete() {
+        prevRef.current = numeric;
       }
-    };
+    });
 
-    rafId = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      prevRef.current = numeric;
+      controls.stop();
+    };
   }, [numeric, duration]);
 
   const formatted = decimals > 0 ? display.toFixed(decimals) : Math.round(display).toLocaleString();
   return (
-    <span>
+    <span className="tabular-nums">
       {prefix}
       {formatted}
       {suffix}

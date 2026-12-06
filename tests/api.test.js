@@ -5,6 +5,8 @@ import { PassThrough, Readable } from 'node:stream';
 
 process.env.DATA_STORE_MODE = 'emulator';
 process.env.LOCAL_STORE_PERSIST = 'false';
+process.env.RATE_LIMIT_MAX_REQUESTS = '500';
+process.env.BOOKING_RATE_LIMIT_MAX = '100';
 
 const { createApp } = await import('../backend/app.js');
 const { LocalEmulatorStore } = await import('../backend/store/localEmulatorStore.js');
@@ -64,10 +66,22 @@ function apiCall(app, path, { method = 'GET', body, token } = {}) {
   });
 }
 
-async function registerVerifiedUser(app, store, { email, fullName, password = 'Password123!', role = 'guest' }) {
+async function registerVerifiedUser(
+  app,
+  store,
+  { email, fullName, password = 'Password123!', role = 'guest', accessCode }
+) {
+  const effectiveCode = accessCode !== undefined
+    ? accessCode
+    : role === 'admin'
+      ? 'AETHER-ADMIN-2026'
+      : role === 'staff'
+        ? 'AETHER-STAFF-2026'
+        : undefined;
+
   const signup = await apiCall(app, '/api/auth/signup', {
     method: 'POST',
-    body: { email, fullName, password, role }
+    body: { email, fullName, password, role, ...(effectiveCode ? { accessCode: effectiveCode } : {}) }
   });
   assert.equal(signup.status, 201);
   assert.equal(signup.body.otpRequired, true);
@@ -102,7 +116,7 @@ describe('AetherStay Cloud Zone Catalog, Real OTP & Retention API Suite', () => 
 
     const signup = await apiCall(app, '/api/auth/signup', {
       method: 'POST',
-      body: { email, fullName: 'Ananya Rao', password, role: 'staff' }
+      body: { email, fullName: 'Ananya Rao', password, role: 'staff', accessCode: 'AETHER-STAFF-2026' }
     });
     assert.equal(signup.status, 201);
     assert.equal(signup.body.otpRequired, true);
@@ -270,9 +284,9 @@ describe('AetherStay Cloud Zone Catalog, Real OTP & Retention API Suite', () => 
       role: 'guest'
     });
     const adminToken = await registerVerifiedUser(app, store, {
-      email: 'admin.alerts@example.com',
-      fullName: 'Admin Alerts',
-      role: 'admin'
+      email: 'staff.alerts@example.com',
+      fullName: 'Desk Staff Alerts',
+      role: 'staff'
     });
 
     const saveRes = await apiCall(app, '/api/saved-stays', {
@@ -514,5 +528,231 @@ describe('AetherStay Cloud Zone Catalog, Real OTP & Retention API Suite', () => 
     assert.equal(verifiedPass.status, 200);
     assert.equal(verifiedPass.body.reservation.bookingStatus, 'CheckedIn');
     assert.ok(verifiedPass.body.expressCheckIn.passVerifiedAt);
+  });
+
+  it('enforces organization access codes for staff and admin registration', async () => {
+    const missingAdmin = await apiCall(app, '/api/auth/signup', {
+      method: 'POST',
+      body: {
+        email: 'unauth.admin@example.com',
+        fullName: 'Unauthorized Admin',
+        password: 'Password123!',
+        role: 'admin'
+      }
+    });
+    assert.equal(missingAdmin.status, 403);
+    assert.equal(missingAdmin.body.code, 'INVALID_ACCESS_CODE');
+
+    const wrongStaff = await apiCall(app, '/api/auth/signup', {
+      method: 'POST',
+      body: {
+        email: 'wrong.staff@example.com',
+        fullName: 'Wrong Staff',
+        password: 'Password123!',
+        role: 'staff',
+        accessCode: 'WRONG-CODE'
+      }
+    });
+    assert.equal(wrongStaff.status, 403);
+    assert.equal(wrongStaff.body.code, 'INVALID_ACCESS_CODE');
+  });
+
+  it('enforces strict multi-tenant hotel ownership while publishing new properties to guests', async () => {
+    const adminAToken = await registerVerifiedUser(app, store, {
+      email: 'owner.alpha@example.com',
+      fullName: 'Owner Alpha',
+      role: 'admin'
+    });
+    const adminBToken = await registerVerifiedUser(app, store, {
+      email: 'owner.beta@example.com',
+      fullName: 'Owner Beta',
+      role: 'admin'
+    });
+    const guestToken = await registerVerifiedUser(app, store, {
+      email: 'explorer.guest@example.com',
+      fullName: 'Explorer Guest',
+      role: 'guest'
+    });
+
+    const createHotelRes = await apiCall(app, '/api/hotels', {
+      method: 'POST',
+      token: adminAToken,
+      body: {
+        name: 'AetherStay Kovalam Pavilion',
+        city: 'Chennai',
+        zone: 'ECR & Kovalam',
+        address: '88 Coastal Kovalam Road, Chennai',
+        stayCategory: 'Resort',
+        description: 'Quiet beachfront luxury retreat with fast coworking fiber.',
+        rating: 4.9,
+        baseAmenities: ['Wi-Fi', 'Pool', 'EV Charging']
+      }
+    });
+    assert.equal(createHotelRes.status, 201);
+    const hotelId = createHotelRes.body.hotel.hotelId;
+    assert.ok(createHotelRes.body.hotel.ownerId);
+
+    const createRoomRes = await apiCall(app, '/api/rooms', {
+      method: 'POST',
+      token: adminAToken,
+      body: {
+        hotelId,
+        roomId: 'RM-901',
+        roomType: 'Executive Suite',
+        roomCapacity: 3,
+        pricePerNight: 4200,
+        roomStatus: 'Available',
+        housekeepingStatus: 'Clean',
+        facilities: ['Ocean View', 'Wi-Fi', 'Workspace Desk'],
+        floor: 2,
+        title: 'Kovalam Ocean Terrace Suite',
+        description: 'Bright oceanfront suite designed for serene retreats.'
+      }
+    });
+    assert.equal(createRoomRes.status, 201);
+    assert.equal(createRoomRes.body.room.ownerId, createHotelRes.body.hotel.ownerId);
+
+    const mineA = await apiCall(app, '/api/hotels/mine', { token: adminAToken });
+    const mineB = await apiCall(app, '/api/hotels/mine', { token: adminBToken });
+    assert.equal(mineA.body.hotels.length, 1);
+    assert.equal(mineA.body.hotels[0].hotelId, hotelId);
+    assert.equal(mineB.body.hotels.length, 0);
+
+    const betaRooms = await apiCall(app, '/api/rooms?scope=mine', { token: adminBToken });
+    assert.equal(betaRooms.body.rooms.length, 0);
+
+    const forbiddenEdit = await apiCall(app, `/api/rooms/${hotelId}/RM-901`, {
+      method: 'PATCH',
+      token: adminBToken,
+      body: { pricePerNight: 999 }
+    });
+    assert.equal(forbiddenEdit.status, 403);
+    assert.equal(forbiddenEdit.body.code, 'FORBIDDEN_PROPERTY_OWNER');
+
+    const forbiddenAnalytics = await apiCall(app, `/api/analytics?hotelId=${hotelId}`, { token: adminBToken });
+    assert.equal(forbiddenAnalytics.status, 403);
+
+    const publicRooms = await apiCall(app, `/api/rooms?hotelId=${hotelId}`, { token: guestToken });
+    assert.equal(publicRooms.status, 200);
+    assert.equal(publicRooms.body.rooms.length, 1);
+    assert.equal(publicRooms.body.rooms[0].demandPulse, 'Value Window');
+  });
+
+  it('tracks guest activity radar funnel events per owner and applies Yield Autopilot rules dynamically', async () => {
+    const ownerToken = await registerVerifiedUser(app, store, {
+      email: 'yield.owner@example.com',
+      fullName: 'Yield Owner',
+      role: 'admin'
+    });
+    const otherAdminToken = await registerVerifiedUser(app, store, {
+      email: 'other.admin@example.com',
+      fullName: 'Other Admin',
+      role: 'admin'
+    });
+    const guestToken = await registerVerifiedUser(app, store, {
+      email: 'funnel.guest@example.com',
+      fullName: 'Funnel Guest',
+      role: 'guest'
+    });
+
+    const hotelRes = await apiCall(app, '/api/hotels', {
+      method: 'POST',
+      token: ownerToken,
+      body: {
+        name: 'Nandi Hills Sanctuary',
+        city: 'Bengaluru',
+        zone: 'Nandi Foothills',
+        address: '12 Hillcrest Avenue, Bengaluru',
+        stayCategory: 'Boutique',
+        description: 'Quiet nature boutique inn powered by Yield Autopilot.',
+        rating: 4.8,
+        baseAmenities: ['Wi-Fi', 'Breakfast Included']
+      }
+    });
+    const hotelId = hotelRes.body.hotel.hotelId;
+
+    await apiCall(app, '/api/rooms', {
+      method: 'POST',
+      token: ownerToken,
+      body: {
+        hotelId,
+        roomId: 'RM-101',
+        roomType: 'Deluxe',
+        roomCapacity: 2,
+        pricePerNight: 2000,
+        roomStatus: 'Occupied',
+        housekeepingStatus: 'Clean',
+        facilities: ['Wi-Fi', 'Balcony'],
+        floor: 1,
+        title: 'Hillcrest Occupied Room',
+        description: 'Occupied room pushing hotel occupancy to 50 percent.'
+      }
+    });
+
+    await apiCall(app, '/api/rooms', {
+      method: 'POST',
+      token: ownerToken,
+      body: {
+        hotelId,
+        roomId: 'RM-102',
+        roomType: 'Deluxe',
+        roomCapacity: 2,
+        pricePerNight: 2000,
+        roomStatus: 'Available',
+        housekeepingStatus: 'Clean',
+        facilities: ['Wi-Fi', 'Garden View'],
+        floor: 1,
+        title: 'Hillcrest Open Room',
+        description: 'Open room ready for dynamic surge verification.'
+      }
+    });
+
+    const blockedAutopilot = await apiCall(app, `/api/hotels/${hotelId}/yield-autopilot`, {
+      method: 'POST',
+      token: otherAdminToken,
+      body: { highOccupancyThreshold: 40, surgePercent: 25, lowOccupancyThreshold: 15, discountPercent: 10, enabled: true }
+    });
+    assert.equal(blockedAutopilot.status, 403);
+
+    const autopilotRes = await apiCall(app, `/api/hotels/${hotelId}/yield-autopilot`, {
+      method: 'POST',
+      token: ownerToken,
+      body: { highOccupancyThreshold: 40, surgePercent: 25, lowOccupancyThreshold: 15, discountPercent: 10, enabled: true }
+    });
+    assert.equal(autopilotRes.status, 200);
+    assert.equal(autopilotRes.body.yieldAutopilot.surgePercent, 25);
+
+    const surgedRooms = await apiCall(app, `/api/rooms?hotelId=${hotelId}`, { token: guestToken });
+    const rm102 = surgedRooms.body.rooms.find((r) => r.roomId === 'RM-102');
+    assert.equal(rm102.effectivePricePerNight, 2500);
+    assert.equal(rm102.demandPulse, 'High Demand');
+
+    await apiCall(app, `/api/rooms/${hotelId}/RM-102/view`, { method: 'POST', token: guestToken });
+    const checkIn = addDaysIso(todayIsoUtc(), 12);
+    const checkOut = addDaysIso(todayIsoUtc(), 14);
+    const bookingRes = await apiCall(app, '/api/reservations', {
+      method: 'POST',
+      token: guestToken,
+      body: { hotelId, roomId: 'RM-102', checkInDate: checkIn, checkOutDate: checkOut, guestsCount: 2 }
+    });
+    assert.equal(bookingRes.status, 201);
+
+    await apiCall(app, `/api/reservations/${bookingRes.body.reservation.reservationId}/verify-express-pass`, {
+      method: 'PATCH',
+      token: ownerToken
+    });
+
+    const ownerActivity = await apiCall(app, '/api/admin/activity', { token: ownerToken });
+    assert.equal(ownerActivity.status, 200);
+    assert.equal(ownerActivity.body.funnel.views, 1);
+    assert.equal(ownerActivity.body.funnel.bookings, 1);
+    assert.equal(ownerActivity.body.funnel.checkIns, 1);
+    assert.ok(ownerActivity.body.events.some((e) => e.eventType === 'ROOM_VIEWED'));
+    assert.ok(ownerActivity.body.events.some((e) => e.eventType === 'BOOKING_CREATED'));
+    assert.ok(ownerActivity.body.events.some((e) => e.eventType === 'EXPRESS_CHECKIN_VERIFIED'));
+
+    const otherActivity = await apiCall(app, '/api/admin/activity', { token: otherAdminToken });
+    assert.equal(otherActivity.status, 200);
+    assert.equal(otherActivity.body.events.length, 0);
   });
 });

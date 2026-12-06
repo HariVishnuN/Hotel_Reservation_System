@@ -20,6 +20,7 @@ import { getRoomImage } from '../data/media.js';
 import { SmartImage } from './SmartImage.jsx';
 import { buildShareableTripSummary, downloadCalendarIcs } from '../utils/tripExport.js';
 import { RaceConditionArena } from './RaceConditionArena.jsx';
+import { MagicConfetti } from './MagicConfetti.jsx';
 
 function calculateNights(checkIn, checkOut) {
   if (!checkIn || !checkOut || checkOut <= checkIn) return 0;
@@ -32,6 +33,8 @@ export function RoomBookingWizardDrawer({
   initialCheckOut,
   initialGuests,
   initialRequests,
+  isSaved = false,
+  onToggleSave,
   onClose,
   onSuccess,
   onNavigateBookings
@@ -49,6 +52,7 @@ export function RoomBookingWizardDrawer({
   const [conflictMessage, setConflictMessage] = useState('');
   const [confirmation, setConfirmation] = useState(null);
   const [showArena, setShowArena] = useState(false);
+  const [celebrateKey, setCelebrateKey] = useState(0);
 
   useEffect(() => {
     if (!room) return;
@@ -61,6 +65,7 @@ export function RoomBookingWizardDrawer({
     setConflictMessage('');
     setConfirmation(null);
     setShowArena(false);
+    apiRequest(`/api/rooms/${room.hotelId}/${room.roomId}/view`, { method: 'POST' }).catch(() => {});
   }, [room, initialCheckIn, initialCheckOut, initialGuests, initialRequests, user]);
 
   const nights = useMemo(() => calculateNights(checkInDate, checkOutDate), [checkInDate, checkOutDate]);
@@ -111,6 +116,7 @@ export function RoomBookingWizardDrawer({
       });
       setConfirmation(res);
       setStep(3);
+      setCelebrateKey((prev) => prev + 1);
       addToast(`Reservation ${res.reservation.reservationId} confirmed!`, {
         title: 'Booking Confirmed'
       });
@@ -164,6 +170,7 @@ export function RoomBookingWizardDrawer({
   return (
     <div className="drawer-backdrop" role="dialog" aria-modal="true" aria-labelledby="wizard-title">
       <div className="drawer-panel">
+        <MagicConfetti triggerKey={celebrateKey} />
         <div className="modal-header">
           <div>
             <span className="room-id-tag">
@@ -213,6 +220,21 @@ export function RoomBookingWizardDrawer({
                 <Sparkles size={11} />
                 <span>{room.dynamicPricingLabel}</span>
               </span>
+              {room.demandPulse && (
+                <span className="facility-pill" style={{ background: room.demandPulse === 'High Demand' ? '#ffedd5' : '#ccfbf1', color: room.demandPulse === 'High Demand' ? '#9a3412' : '#0f766e', fontWeight: 700 }}>
+                  {room.demandPulse}
+                </span>
+              )}
+              {onToggleSave && (
+                <button
+                  type="button"
+                  className={`compare-toggle-btn ${isSaved ? 'active' : ''}`}
+                  onClick={() => onToggleSave(room)}
+                >
+                  <BellRing size={12} />
+                  <span>{isSaved ? 'Watching Rate Drops' : 'Watch Rate & Availability'}</span>
+                </button>
+              )}
             </div>
 
             <div className="facilities-list">
@@ -267,11 +289,11 @@ export function RoomBookingWizardDrawer({
             <div className="breakdown-card">
               <div className="breakdown-row">
                 <span>Nightly Rate</span>
-                <strong>${room.effectivePricePerNight} / night</strong>
+                <strong className="mono">₹{room.effectivePricePerNight} / night</strong>
               </div>
               <div className="breakdown-total">
                 <span>Estimated Stay ({Math.max(1, nights)} nights incl. tax)</span>
-                <span style={{ color: 'var(--accent-teal-hover)' }}>${breakdown.totalAmount.toFixed(2)}</span>
+                <span className="mono" style={{ color: 'var(--accent-teal-hover)' }}>₹{breakdown.totalAmount.toFixed(2)}</span>
               </div>
             </div>
 
@@ -372,28 +394,28 @@ export function RoomBookingWizardDrawer({
                 <strong>{checkInDate} → {checkOutDate} ({breakdown.nights} nights)</strong>
               </div>
               <div className="breakdown-row">
-                <span>Base Rate ({breakdown.nights} × ${breakdown.basePricePerNight})</span>
-                <span>${breakdown.baseSubtotal.toFixed(2)}</span>
+                <span>Base Rate ({breakdown.nights} × ₹{breakdown.basePricePerNight})</span>
+                <span className="mono">₹{breakdown.baseSubtotal.toFixed(2)}</span>
               </div>
               {breakdown.dynamicAdjustment !== 0 && (
                 <div className="breakdown-row">
                   <span>{breakdown.dynamicPricingLabel}</span>
-                  <span style={{ color: breakdown.dynamicAdjustment > 0 ? '#b45309' : '#059669' }}>
-                    {breakdown.dynamicAdjustment > 0 ? '+' : '-'}${Math.abs(breakdown.dynamicAdjustment).toFixed(2)}
+                  <span className="mono" style={{ color: breakdown.dynamicAdjustment > 0 ? '#b45309' : '#059669' }}>
+                    {breakdown.dynamicAdjustment > 0 ? '+' : '-'}₹{Math.abs(breakdown.dynamicAdjustment).toFixed(2)}
                   </span>
                 </div>
               )}
               <div className="breakdown-row">
-                <span>Room Subtotal ({breakdown.nights} × ${breakdown.effectivePricePerNight})</span>
-                <span>${breakdown.roomSubtotal.toFixed(2)}</span>
+                <span>Room Subtotal ({breakdown.nights} × ₹{breakdown.effectivePricePerNight})</span>
+                <span className="mono">₹{breakdown.roomSubtotal.toFixed(2)}</span>
               </div>
               <div className="breakdown-row">
                 <span>Taxes & Cloud Service Fee (12%)</span>
-                <span>${breakdown.taxesAndFees.toFixed(2)}</span>
+                <span className="mono">₹{breakdown.taxesAndFees.toFixed(2)}</span>
               </div>
               <div className="breakdown-total">
                 <span>Total Amount</span>
-                <span style={{ color: 'var(--accent-teal-hover)' }}>${breakdown.totalAmount.toFixed(2)}</span>
+                <span className="mono" style={{ color: 'var(--accent-teal-hover)' }}>₹{breakdown.totalAmount.toFixed(2)}</span>
               </div>
             </div>
 
@@ -468,8 +490,8 @@ export function RoomBookingWizardDrawer({
               </div>
               <div className="breakdown-total">
                 <span>Total Confirmed</span>
-                <span style={{ color: 'var(--accent-teal-hover)' }}>
-                  ${confirmation.itemizedBreakdown.totalAmount.toFixed(2)}
+                <span className="mono" style={{ color: 'var(--accent-teal-hover)' }}>
+                  ₹{confirmation.itemizedBreakdown.totalAmount.toFixed(2)}
                 </span>
               </div>
             </div>

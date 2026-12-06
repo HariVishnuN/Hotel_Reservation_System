@@ -37,6 +37,26 @@ conciergeRouter.post('/recommend', authenticate({ optional: true }), async (req,
       guests: input.guests
     });
 
+    const topMatches = (result.recommendations || []).slice(0, 3);
+    await Promise.all(
+      topMatches.map((match) =>
+        store
+          .recordActivityEvent?.({
+            hotelId: match.hotelId,
+            ownerId: match.ownerId,
+            roomId: match.roomId,
+            roomNumber: match.roomId,
+            guestId: req.user?.id || '',
+            guestName: req.user?.fullName || 'Concierge Explorer',
+            guestEmail: req.user?.email || '',
+            eventType: 'CONCIERGE_MATCHED',
+            summary: `AI Concierge ${match.matchScore}% match (${match.roomType} · "${input.query.slice(0, 48)}")`,
+            amount: match.effectivePricePerNight
+          })
+          .catch(() => {})
+      )
+    );
+
     return res.json(result);
   } catch (err) {
     return next(err);

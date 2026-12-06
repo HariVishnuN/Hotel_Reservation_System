@@ -55,10 +55,10 @@ export function AuthProvider({ children }) {
     });
   }, []);
 
-  const signup = useCallback(async ({ email, password, fullName, role }) => {
+  const signup = useCallback(async ({ email, password, fullName, role, accessCode }) => {
     return apiRequest('/api/auth/signup', {
       method: 'POST',
-      body: { email, password, fullName, role }
+      body: { email, password, fullName, role, ...(accessCode ? { accessCode } : {}) }
     });
   }, []);
 

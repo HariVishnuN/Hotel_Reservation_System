@@ -1,6 +1,6 @@
 import { config } from '../config/env.js';
 import { calculateNights, datesOverlap } from '../utils/dates.js';
-import { buildStayPriceBreakdown, computeDynamicPricing } from '../utils/pricing.js';
+import { buildStayPriceBreakdown, computeDemandPulse, computeDynamicPricing } from '../utils/pricing.js';
 import { calculateHotelOccupancy } from './hotelAnalyticsService.js';
 
 const LOCATION_SYNONYMS = [
@@ -167,7 +167,12 @@ export async function recommendStays({ store, query, checkIn, checkOut, guests }
     const pricing = computeDynamicPricing({
       basePricePerNight: baseRate,
       occupancyRate: hotelOcc.occupancyRate,
-      enabled: config.enableDynamicPricing && hotel.occupancyPricingEnabled
+      enabled: config.enableDynamicPricing && hotel.occupancyPricingEnabled,
+      yieldAutopilot: hotel.yieldAutopilot
+    });
+    const demandPulse = computeDemandPulse({
+      occupancyRate: hotelOcc.occupancyRate,
+      pricingTier: pricing.tier
     });
 
     const bookedRanges = room.bookedRanges || [];
@@ -221,14 +226,14 @@ export async function recommendStays({ store, query, checkIn, checkOut, guests }
       const cap = parsed.budget.maxUsdPerNight;
       if (pricing.effectivePricePerNight <= cap) {
         budgetScore = 35;
-        reasons.push(`Within budget ($${pricing.effectivePricePerNight}/nt)`);
+        reasons.push(`Within budget (₹${pricing.effectivePricePerNight}/nt)`);
       } else {
         const overRatio = (pricing.effectivePricePerNight - cap) / Math.max(1, cap);
         budgetScore = Math.max(0, Math.round(35 * (1 - overRatio * 1.4)));
       }
     } else if (parsed.vibes.some((v) => v.key === 'budget')) {
       budgetScore = pricing.effectivePricePerNight <= 115 ? 35 : pricing.effectivePricePerNight <= 155 ? 24 : 12;
-      if (pricing.effectivePricePerNight <= 125) reasons.push(`Great value at $${pricing.effectivePricePerNight}/nt`);
+      if (pricing.effectivePricePerNight <= 125) reasons.push(`Great value at ₹${pricing.effectivePricePerNight}/nt`);
     } else if (parsed.vibes.some((v) => v.key === 'luxury')) {
       budgetScore = pricing.effectivePricePerNight >= 220 || (hotel.starRating || 4.5) >= 4.8 ? 35 : 22;
     } else {
@@ -317,6 +322,7 @@ export async function recommendStays({ store, query, checkIn, checkOut, guests }
 
     return {
       ...room,
+      ownerId: hotel.ownerId || room.ownerId,
       hotelName: hotel.name,
       stayCategory: hotel.stayCategory || 'Hotel',
       zone: hotel.zone,
@@ -333,6 +339,7 @@ export async function recommendStays({ store, query, checkIn, checkOut, guests }
       dynamicPricingFactor: pricing.factor,
       dynamicPricingLabel: pricing.label,
       dynamicPricingTier: pricing.tier,
+      demandPulse,
       savingsOrSurgeLabel: getSavingsOrSurgeLabel(pricing),
       available,
       isAvailableForDates: available,

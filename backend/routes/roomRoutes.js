@@ -3,13 +3,14 @@ import { getDataStore } from '../store/index.js';
 import { config } from '../config/env.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { calculateNights, datesOverlap } from '../utils/dates.js';
-import { buildStayPriceBreakdown, computeDynamicPricing } from '../utils/pricing.js';
+import { buildStayPriceBreakdown, computeDemandPulse, computeDynamicPricing } from '../utils/pricing.js';
 import { calculateHotelOccupancy } from '../services/hotelAnalyticsService.js';
+import { assertHotelOwnership, resolveAdminHotelScope } from '../utils/ownership.js';
 import { createRoomSchema, roomSearchQuerySchema, updateRoomSchema } from '../validators/schemas.js';
 
 export const roomRouter = Router();
 
-roomRouter.get('/', async (req, res, next) => {
+roomRouter.get('/', authenticate({ optional: true }), async (req, res, next) => {
   try {
     const parsed = roomSearchQuerySchema.safeParse(req.query);
     if (!parsed.success) {
@@ -37,11 +38,16 @@ roomRouter.get('/', async (req, res, next) => {
       : [];
 
     const store = getDataStore();
+    const scopeInfo = q.scope === 'mine' && req.user?.role === 'admin'
+      ? await resolveAdminHotelScope(store, req.user, q.hotelId)
+      : { isAdminScoped: false, hotelIds: null };
+
     const [hotels, allRooms, filteredRooms, activeReservations] = await Promise.all([
       store.listHotels(),
       store.listRooms({}),
       store.listRooms({
         hotelId: q.hotelId,
+        hotelIds: scopeInfo.isAdminScoped ? scopeInfo.hotelIds : undefined,
         roomType: q.roomType,
         minCapacity: q.minCapacity,
         facilities: facilityList,
@@ -85,7 +91,12 @@ roomRouter.get('/', async (req, res, next) => {
       const pricing = computeDynamicPricing({
         basePricePerNight: baseRate,
         occupancyRate: hotelOcc.occupancyRate,
-        enabled: config.enableDynamicPricing && hotel.occupancyPricingEnabled
+        enabled: config.enableDynamicPricing && hotel.occupancyPricingEnabled,
+        yieldAutopilot: hotel.yieldAutopilot
+      });
+      const demandPulse = computeDemandPulse({
+        occupancyRate: hotelOcc.occupancyRate,
+        pricingTier: pricing.tier
       });
 
       const bookedRanges = room.bookedRanges || [];
@@ -129,6 +140,7 @@ roomRouter.get('/', async (req, res, next) => {
 
       return {
         ...room,
+        ownerId: hotel.ownerId || room.ownerId,
         hotelName: hotel.name,
         stayCategory: hotel.stayCategory || room.stayCategory || 'Hotel',
         zone: hotel.zone || room.zone || '',
@@ -146,6 +158,7 @@ roomRouter.get('/', async (req, res, next) => {
         dynamicPricingFactor: pricing.factor,
         dynamicPricingLabel: pricing.label,
         dynamicPricingTier: pricing.tier,
+        demandPulse,
         isAvailableForDates,
         availabilityReason,
         stayBreakdown
@@ -216,6 +229,32 @@ roomRouter.get('/', async (req, res, next) => {
   }
 });
 
+roomRouter.post('/:hotelId/:roomId/view', authenticate({ optional: true }), async (req, res, next) => {
+  try {
+    const store = getDataStore();
+    const { hotelId, roomId } = req.params;
+    const room = await store.getRoom(hotelId, roomId);
+    if (!room) {
+      return res.status(404).json({ error: `Room ${roomId} not found at ${hotelId}.` });
+    }
+    const event = await store.recordActivityEvent({
+      hotelId,
+      ownerId: room.ownerId,
+      roomId: room.roomId,
+      roomNumber: room.roomId,
+      guestId: req.user?.id || '',
+      guestName: req.user?.fullName || 'Guest Browser',
+      guestEmail: req.user?.email || '',
+      eventType: 'ROOM_VIEWED',
+      summary: `Viewed ${room.roomType} ${room.roomId} (₹${room.pricePerNight}/nt)`,
+      amount: room.pricePerNight
+    });
+    return res.status(201).json({ recorded: true, event });
+  } catch (err) {
+    return next(err);
+  }
+});
+
 roomRouter.post('/', authenticate(), requireRole('staff', 'admin'), async (req, res, next) => {
   try {
     const parsed = createRoomSchema.safeParse(req.body);
@@ -223,6 +262,7 @@ roomRouter.post('/', authenticate(), requireRole('staff', 'admin'), async (req, 
       return res.status(400).json({ error: 'Invalid room inventory data.', details: parsed.error.flatten() });
     }
     const store = getDataStore();
+    await assertHotelOwnership(store, req.user, parsed.data.hotelId);
     const created = await store.createRoom(parsed.data);
     await store.appendAuditLog({
       actorId: req.user.id,
@@ -252,6 +292,7 @@ roomRouter.patch('/:hotelId/:roomId', authenticate(), requireRole('staff', 'admi
       return res.status(400).json({ error: 'Invalid room update payload.', details: parsed.error.flatten() });
     }
     const store = getDataStore();
+    await assertHotelOwnership(store, req.user, req.params.hotelId);
     const updated = await store.updateRoom(req.params.hotelId, req.params.roomId, parsed.data);
     await store.evaluateSavedStayAlerts?.(updated);
     await store.appendAuditLog({
@@ -274,6 +315,7 @@ roomRouter.patch('/:hotelId/:roomId', authenticate(), requireRole('staff', 'admi
 roomRouter.delete('/:hotelId/:roomId', authenticate(), requireRole('admin'), async (req, res, next) => {
   try {
     const store = getDataStore();
+    await assertHotelOwnership(store, req.user, req.params.hotelId);
     const deleted = await store.deleteRoom(req.params.hotelId, req.params.roomId);
     await store.appendAuditLog({
       actorId: req.user.id,

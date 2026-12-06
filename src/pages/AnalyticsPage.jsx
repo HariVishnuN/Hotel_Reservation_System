@@ -3,9 +3,11 @@ import {
   Activity,
   BarChart3,
   BedDouble,
+  Building2,
   ClipboardList,
   Database,
   Download,
+  Plus,
   RefreshCw,
   Server,
   ShieldAlert,
@@ -19,9 +21,12 @@ import { Breadcrumbs } from '../components/Breadcrumbs.jsx';
 import { KpiSkeletonGrid } from '../components/Skeletons.jsx';
 import { AnimatedNumber } from '../components/AnimatedNumber.jsx';
 import { RaceConditionArena } from '../components/RaceConditionArena.jsx';
+import { AdminActivityRadar } from '../components/AdminActivityRadar.jsx';
+import { YieldAutopilotPanel } from '../components/YieldAutopilotPanel.jsx';
+import { CreateHotelModal } from '../components/CreateHotelModal.jsx';
 
 export function AnalyticsPage({ hotels, onDataMutated }) {
-  const { isStaffOrAdmin } = useAuth();
+  const { isAdmin, isStaffOrAdmin } = useAuth();
   const { addToast } = useToast();
   const { navigate } = useRouter();
 
@@ -32,12 +37,17 @@ export function AnalyticsPage({ hotels, onDataMutated }) {
   const [health, setHealth] = useState(null);
   const [auditLogs, setAuditLogs] = useState([]);
   const [allRooms, setAllRooms] = useState([]);
+  const [hotelModalOpen, setHotelModalOpen] = useState(false);
 
   const loadAnalyticsData = useCallback(async () => {
     if (!isStaffOrAdmin) return;
     setLoading(true);
     try {
       const qs = hotelScope !== 'ALL' ? `?hotelId=${encodeURIComponent(hotelScope)}` : '';
+      const roomParams = new URLSearchParams();
+      if (hotelScope !== 'ALL') roomParams.set('hotelId', hotelScope);
+      if (isAdmin) roomParams.set('scope', 'mine');
+      const roomQs = roomParams.toString() ? `?${roomParams.toString()}` : '';
       const auditParams = new URLSearchParams();
       if (hotelScope !== 'ALL') auditParams.set('hotelId', hotelScope);
       if (auditActionFilter !== 'ALL') auditParams.set('action', auditActionFilter);
@@ -46,7 +56,7 @@ export function AnalyticsPage({ hotels, onDataMutated }) {
         apiRequest(`/api/analytics${qs}`),
         apiRequest('/api/health'),
         apiRequest(`/api/audit-logs?${auditParams.toString()}`),
-        apiRequest(`/api/rooms${qs}`)
+        apiRequest(`/api/rooms${roomQs}`)
       ]);
       setAnalytics(analyticsRes);
       setHealth(healthRes);
@@ -57,7 +67,7 @@ export function AnalyticsPage({ hotels, onDataMutated }) {
     } finally {
       setLoading(false);
     }
-  }, [hotelScope, auditActionFilter, isStaffOrAdmin, addToast]);
+  }, [hotelScope, auditActionFilter, isStaffOrAdmin, isAdmin, addToast]);
 
   useEffect(() => {
     loadAnalyticsData();
@@ -160,6 +170,13 @@ export function AnalyticsPage({ hotels, onDataMutated }) {
             ))}
           </select>
 
+          {isAdmin && (
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => setHotelModalOpen(true)}>
+              <Building2 size={14} />
+              <span>+ New Hotel</span>
+            </button>
+          )}
+
           <button type="button" className="btn btn-secondary btn-sm" onClick={loadAnalyticsData}>
             <RefreshCw size={14} />
             <span>Refresh</span>
@@ -177,7 +194,25 @@ export function AnalyticsPage({ hotels, onDataMutated }) {
         </div>
       </div>
 
-      {loading && !analytics ? (
+      {isAdmin && hotels.length === 0 && !loading ? (
+        <div
+          className="card empty-state glass-panel"
+          style={{
+            padding: '52px 24px',
+            background: 'linear-gradient(135deg, rgba(255,255,255,0.92), rgba(204,251,241,0.38) 55%, rgba(224,242,254,0.38))'
+          }}
+        >
+          <Building2 size={42} color="#0f766e" />
+          <h2>Create Your First Hotel to Unlock Owner Analytics</h2>
+          <p style={{ maxWidth: '500px', fontSize: '0.9rem' }}>
+            Multi-tenant ownership isolation ensures you only see telemetry, guest activity funnels, and yield performance for properties you own.
+          </p>
+          <button type="button" className="btn btn-primary" onClick={() => setHotelModalOpen(true)}>
+            <Plus size={16} />
+            <span>+ Create Your First Hotel</span>
+          </button>
+        </div>
+      ) : loading && !analytics ? (
         <KpiSkeletonGrid count={4} />
       ) : analytics && (
         <>
@@ -202,12 +237,12 @@ export function AnalyticsPage({ hotels, onDataMutated }) {
                 <BarChart3 size={15} color="#0284c7" />
               </div>
               <div className="kpi-value">
-                <AnimatedNumber value={analytics.summary.totalRevenue} prefix="$" />
+                <AnimatedNumber value={analytics.summary.totalRevenue} prefix="₹" />
               </div>
               <div className="kpi-sub">
                 Dynamic Pricing Lift:{' '}
-                <strong style={{ color: analytics.summary.dynamicLiftRevenue >= 0 ? '#059669' : '#0284c7' }}>
-                  {analytics.summary.dynamicLiftRevenue >= 0 ? '+' : '-'}$
+                <strong className="mono" style={{ color: analytics.summary.dynamicLiftRevenue >= 0 ? '#059669' : '#0284c7' }}>
+                  {analytics.summary.dynamicLiftRevenue >= 0 ? '+' : '-'}₹
                   {Math.abs(analytics.summary.dynamicLiftRevenue).toFixed(2)}
                 </strong>
               </div>
@@ -219,9 +254,9 @@ export function AnalyticsPage({ hotels, onDataMutated }) {
                 <BedDouble size={15} color="#0d9488" />
               </div>
               <div className="kpi-value">
-                <AnimatedNumber value={analytics.summary.adr} prefix="$" />{' '}
+                <AnimatedNumber value={analytics.summary.adr} prefix="₹" />{' '}
                 <span style={{ fontSize: '0.95rem', color: 'var(--text-muted)' }}>
-                  / <AnimatedNumber value={analytics.summary.revpar} prefix="$" />
+                  / <AnimatedNumber value={analytics.summary.revpar} prefix="₹" />
                 </span>
               </div>
               <div className="kpi-sub">Average Daily Rate & Revenue Per Available Room</div>
@@ -279,7 +314,7 @@ export function AnalyticsPage({ hotels, onDataMutated }) {
 
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', color: 'var(--text-muted)', margin: '8px 0 6px' }}>
                       <span>Occupancy: <strong>{prop.occupancyPercent}%</strong></span>
-                      <span>Revenue: <strong>${prop.revenue.toLocaleString()}</strong> • ADR ${prop.adr}</span>
+                      <span>Revenue: <strong className="mono">₹{prop.revenue.toLocaleString()}</strong> • ADR ₹{prop.adr}</span>
                     </div>
 
                     <div className="bar-track">
@@ -306,7 +341,7 @@ export function AnalyticsPage({ hotels, onDataMutated }) {
                       <span>
                         <strong>{item.roomType}</strong> ({item.inventoryCount} rooms • {item.bookingsCount} bookings)
                       </span>
-                      <strong>${item.revenue.toLocaleString()}</strong>
+                      <strong className="mono">₹{item.revenue.toLocaleString()}</strong>
                     </div>
                     <div className="bar-track">
                       <div
@@ -476,11 +511,32 @@ export function AnalyticsPage({ hotels, onDataMutated }) {
             </div>
           </div>
 
+          <AdminActivityRadar hotelScope={hotelScope} />
+
+          <YieldAutopilotPanel
+            hotels={hotels}
+            rooms={allRooms}
+            onUpdated={() => {
+              loadAnalyticsData();
+              onDataMutated();
+            }}
+          />
+
           <div className="card glass-panel panel-card">
             <RaceConditionArena rooms={allRooms} />
           </div>
         </>
       )}
+
+      <CreateHotelModal
+        isOpen={hotelModalOpen}
+        onClose={() => setHotelModalOpen(false)}
+        onCreated={(createdHotel) => {
+          setHotelScope(createdHotel.hotelId);
+          loadAnalyticsData();
+          onDataMutated();
+        }}
+      />
     </div>
   );
 }

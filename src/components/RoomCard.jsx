@@ -12,9 +12,21 @@ import {
 } from 'lucide-react';
 import { getRoomImage } from '../data/media.js';
 import { SmartImage } from './SmartImage.jsx';
+import { TiltSpotlightCard } from './TiltSpotlightCard.jsx';
+import { AnimatedNumber } from './AnimatedNumber.jsx';
 
 function statusBadgeClass(status) {
   return `status-badge status-${String(status || '').toLowerCase().replace(/\s+/g, '')}`;
+}
+
+function demandPulseStyle(pulse) {
+  if (pulse === 'High Demand') {
+    return { background: '#ffedd5', color: '#9a3412', border: '1px solid #fed7aa' };
+  }
+  if (pulse === 'Value Window') {
+    return { background: '#ccfbf1', color: '#0f766e', border: '1px solid #99f6e4' };
+  }
+  return { background: '#e0f2fe', color: '#0369a1', border: '1px solid #bae6fd' };
 }
 
 export function RoomCard({
@@ -32,8 +44,9 @@ export function RoomCard({
   const dynamicAdjusted = room.effectivePricePerNight !== baseRate;
 
   return (
-    <article
-      className="card glass-panel spotlight-card luxury-card-hover room-card stagger-reveal"
+    <TiltSpotlightCard
+      as="article"
+      className="card glass-panel room-card stagger-reveal"
       style={{ '--stagger-index': Math.min(index, 12) }}
     >
       <div className="room-photo-wrap aspect-16-10">
@@ -71,6 +84,11 @@ export function RoomCard({
                 {room.stayCategory || 'Hotel'}
               </span>
               <span className="facility-pill">{room.zone || room.hotelZone}</span>
+              {room.demandPulse && (
+                <span className="facility-pill" style={{ ...demandPulseStyle(room.demandPulse), fontWeight: 700 }}>
+                  {room.demandPulse}
+                </span>
+              )}
             </div>
             <h3 style={{ fontSize: '1.08rem', fontWeight: 700 }}>{room.title}</h3>
             <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '2px' }}>
@@ -147,30 +165,43 @@ export function RoomCard({
 
         <div className="room-pricing-box">
           <div>
-            <div>
-              {dynamicAdjusted && <span className="price-strike">${baseRate}</span>}
-              <span className="price-main">${room.effectivePricePerNight}</span>
+            <div className="mono-nums">
+              {dynamicAdjusted && <span className="price-strike">₹{baseRate}</span>}
+              <span className="price-main">
+                <AnimatedNumber value={room.effectivePricePerNight} prefix="₹" />
+              </span>
               <span className="price-unit"> / night</span>
             </div>
             {hasDateRange && room.stayBreakdown && (
               <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '3px' }}>
-                {room.stayBreakdown.nights} nights: <strong>${room.stayBreakdown.totalAmount.toFixed(2)}</strong> incl. taxes
+                {room.stayBreakdown.nights} nights: <strong className="mono">₹{room.stayBreakdown.totalAmount.toFixed(2)}</strong> incl. taxes
               </div>
             )}
           </div>
 
-          {room.isAvailableForDates ? (
-            <button type="button" className="btn btn-primary" onClick={() => onReserve(room)}>
-              View & Book
+          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${isSaved ? 'btn-sky' : 'btn-secondary'}`}
+              onClick={() => onToggleSave(room)}
+              title={isSaved ? 'Watching rate & availability drops' : '1-click Watch Rate & Availability'}
+            >
+              <BellRing size={13} />
+              <span>{isSaved ? 'Watching' : 'Watch Rate'}</span>
             </button>
-          ) : (
-            <button type="button" className="btn btn-sky" onClick={() => onJoinWaitlist(room)}>
-              <BellRing size={15} />
-              <span>Join Waitlist</span>
-            </button>
-          )}
+            {room.isAvailableForDates ? (
+              <button type="button" className="btn btn-primary" onClick={() => onReserve(room)}>
+                View & Book
+              </button>
+            ) : (
+              <button type="button" className="btn btn-sky" onClick={() => onJoinWaitlist(room)}>
+                <BellRing size={15} />
+                <span>Join Waitlist</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
-    </article>
+    </TiltSpotlightCard>
   );
 }

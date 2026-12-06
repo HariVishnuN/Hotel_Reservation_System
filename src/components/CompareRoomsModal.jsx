@@ -105,7 +105,7 @@ export function CompareRoomsModal({ rooms, nights, onClose, onSelectRoom }) {
                 <td><strong>Effective Rate / Night</strong></td>
                 {rooms.map((r) => (
                   <td key={`${r.hotelId}-${r.roomId}`}>
-                    <strong style={{ fontSize: '1.05rem', color: 'var(--text-primary)' }}>${r.effectivePricePerNight}</strong>
+                    <strong className="mono" style={{ fontSize: '1.05rem', color: 'var(--text-primary)' }}>₹{r.effectivePricePerNight}</strong>
                     <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{r.dynamicPricingLabel}</div>
                   </td>
                 ))}
@@ -116,8 +116,8 @@ export function CompareRoomsModal({ rooms, nights, onClose, onSelectRoom }) {
                   const total = r.stayBreakdown?.totalAmount ?? Number((r.effectivePricePerNight * safeNights * 1.12).toFixed(2));
                   return (
                     <td key={`${r.hotelId}-${r.roomId}`}>
-                      <strong style={{ fontSize: '1.08rem', color: 'var(--accent-teal-hover)' }}>
-                        ${total.toFixed(2)}
+                      <strong className="mono" style={{ fontSize: '1.08rem', color: 'var(--accent-teal-hover)' }}>
+                        ₹{total.toFixed(2)}
                       </strong>
                     </td>
                   );
@@ -130,7 +130,7 @@ export function CompareRoomsModal({ rooms, nights, onClose, onSelectRoom }) {
                   const perPerson = total / Math.min(splitGuests, r.roomCapacity);
                   return (
                     <td key={`${r.hotelId}-${r.roomId}`}>
-                      <strong>${perPerson.toFixed(2)}</strong> / person
+                      <strong className="mono">₹{perPerson.toFixed(2)}</strong> / person
                       {splitGuests > r.roomCapacity && (
                         <div style={{ fontSize: '0.72rem', color: 'var(--status-warning)' }}>
                           Max capacity {r.roomCapacity}

@@ -326,13 +326,13 @@ export function RoomsPage({
           </div>
 
           <div className="field">
-            <label htmlFor="flt-min-price">Min Price ($)</label>
+            <label htmlFor="flt-min-price">Min Price (₹)</label>
             <input
               id="flt-min-price"
               className="input"
               type="number"
               min="0"
-              max="2000"
+              max="500000"
               step="10"
               placeholder="e.g. 70"
               value={filters.minPrice}
@@ -341,13 +341,13 @@ export function RoomsPage({
           </div>
 
           <div className="field">
-            <label htmlFor="flt-max-price">Max Price ($)</label>
+            <label htmlFor="flt-max-price">Max Price (₹)</label>
             <input
               id="flt-max-price"
               className="input"
               type="number"
               min="50"
-              max="2000"
+              max="500000"
               step="10"
               placeholder="e.g. 400"
               value={filters.maxPrice}
@@ -497,6 +497,8 @@ export function RoomsPage({
         initialCheckOut={filters.checkOut}
         initialGuests={prefillBooking?.guestsCount}
         initialRequests={prefillBooking?.specialRequests}
+        isSaved={selectedRoom ? savedSet.has(`${selectedRoom.hotelId}:${selectedRoom.roomId}`) : false}
+        onToggleSave={handleToggleSave}
         onClose={() => setSelectedRoom(null)}
         onSuccess={onBookingChanged}
         onNavigateBookings={() => navigate('/bookings')}

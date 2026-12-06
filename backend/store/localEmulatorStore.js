@@ -3,12 +3,15 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {
   DATASET_VERSION,
+  DEFAULT_DEMO_OWNER_EMAIL,
+  DEFAULT_DEMO_OWNER_ID,
   SEED_AUDIT_LOGS,
   SEED_HOTELS,
   SEED_RESERVATIONS,
   SEED_ROOMS,
   SEED_WAITLIST
 } from '../data/seedData.js';
+import { DEFAULT_YIELD_AUTOPILOT } from '../utils/pricing.js';
 import { config } from '../config/env.js';
 import { datesOverlap } from '../utils/dates.js';
 import { withRoomLock } from '../utils/lockManager.js';
@@ -64,6 +67,18 @@ export class LocalEmulatorStore {
         const parsed = JSON.parse(raw);
         if (parsed && parsed.datasetVersion === DATASET_VERSION && Array.isArray(parsed.hotels) && Array.isArray(parsed.rooms)) {
           parsed.savedStays = Array.isArray(parsed.savedStays) ? parsed.savedStays : [];
+          parsed.hotelActivityEvents = Array.isArray(parsed.hotelActivityEvents) ? parsed.hotelActivityEvents : [];
+          parsed.hotels = parsed.hotels.map((hotel) => ({
+            ...hotel,
+            ownerId: hotel.ownerId || DEFAULT_DEMO_OWNER_ID,
+            ownerEmail: hotel.ownerEmail || DEFAULT_DEMO_OWNER_EMAIL,
+            yieldAutopilot: hotel.yieldAutopilot || { ...DEFAULT_YIELD_AUTOPILOT }
+          }));
+          const ownerLookup = new Map(parsed.hotels.map((h) => [h.hotelId, h.ownerId]));
+          parsed.rooms = parsed.rooms.map((room) => ({
+            ...room,
+            ownerId: room.ownerId || ownerLookup.get(room.hotelId) || DEFAULT_DEMO_OWNER_ID
+          }));
           return parsed;
         }
         if (parsed && Array.isArray(parsed.users)) {
@@ -74,6 +89,7 @@ export class LocalEmulatorStore {
             reservations: clone(SEED_RESERVATIONS),
             waitlist: clone(SEED_WAITLIST),
             savedStays: Array.isArray(parsed.savedStays) ? parsed.savedStays : [],
+            hotelActivityEvents: [],
             auditLogs: clone(SEED_AUDIT_LOGS),
             telemetry: [],
             users: parsed.users
@@ -90,6 +106,7 @@ export class LocalEmulatorStore {
       reservations: clone(SEED_RESERVATIONS),
       waitlist: clone(SEED_WAITLIST),
       savedStays: [],
+      hotelActivityEvents: [],
       auditLogs: clone(SEED_AUDIT_LOGS),
       telemetry: [],
       users: []
@@ -126,12 +143,51 @@ export class LocalEmulatorStore {
     };
   }
 
-  async listHotels() {
-    return clone(this.state.hotels);
+  async listHotels(filters = {}) {
+    let hotels = [...this.state.hotels];
+    if (filters.ownerId) {
+      hotels = hotels.filter((h) => h.ownerId === filters.ownerId);
+    }
+    return clone(hotels);
   }
 
   async getHotel(hotelId) {
     return clone(this.state.hotels.find((h) => h.hotelId === hotelId) || null);
+  }
+
+  async createHotel(payload, owner) {
+    const cityTag = (payload.city || 'IND').replace(/[^a-zA-Z]/g, '').slice(0, 3).toUpperCase() || 'IND';
+    const catTag = (payload.stayCategory || 'HTL').replace(/[^a-zA-Z]/g, '').slice(0, 3).toUpperCase() || 'HTL';
+    const candidateId = payload.code
+      ? payload.code.toUpperCase().replace(/[^A-Z0-9-]/g, '-')
+      : `${catTag}-${cityTag}-${String(crypto.randomInt(100, 999))}`;
+    if (this.state.hotels.some((h) => h.hotelId.toLowerCase() === candidateId.toLowerCase())) {
+      throw new AppError(409, `Hotel code ${candidateId} already exists`, 'HOTEL_EXISTS');
+    }
+    const hotel = {
+      hotelId: candidateId,
+      name: payload.name,
+      stayCategory: payload.stayCategory || 'Hotel',
+      city: payload.city,
+      zone: payload.zone || payload.city,
+      area: payload.area || payload.city,
+      landmark: payload.address,
+      nearbyLandmarks: payload.address,
+      country: 'India',
+      address: payload.address,
+      description: payload.description,
+      starRating: Number(payload.rating || 4.7),
+      occupancyPricingEnabled: payload.occupancyPricingEnabled !== false,
+      baseAmenities: payload.baseAmenities || ['Wi-Fi', '24x7 Front Desk'],
+      taxRate: 0.12,
+      ownerId: owner.id,
+      ownerEmail: owner.email,
+      yieldAutopilot: { ...DEFAULT_YIELD_AUTOPILOT },
+      createdAt: new Date().toISOString()
+    };
+    this.state.hotels.push(hotel);
+    this.saveState();
+    return clone(hotel);
   }
 
   async updateHotelPricing(hotelId, occupancyPricingEnabled) {
@@ -144,8 +200,33 @@ export class LocalEmulatorStore {
     return clone(hotel);
   }
 
+  async updateYieldAutopilot(hotelId, updates) {
+    const hotel = this.state.hotels.find((h) => h.hotelId === hotelId);
+    if (!hotel) {
+      throw new AppError(404, `Hotel ${hotelId} not found`, 'HOTEL_NOT_FOUND');
+    }
+    hotel.yieldAutopilot = {
+      highOccupancyThreshold: Number(updates.highOccupancyThreshold ?? 65),
+      surgePercent: Number(updates.surgePercent ?? 15),
+      lowOccupancyThreshold: Number(updates.lowOccupancyThreshold ?? 25),
+      discountPercent: Number(updates.discountPercent ?? 10),
+      enabled: updates.enabled !== false,
+      customized: true,
+      updatedAt: new Date().toISOString()
+    };
+    this.saveState();
+    return clone(hotel);
+  }
+
   async listRooms(filters = {}) {
     let rooms = [...this.state.rooms];
+    if (Array.isArray(filters.hotelIds)) {
+      const allowed = new Set(filters.hotelIds);
+      rooms = rooms.filter((r) => allowed.has(r.hotelId));
+    }
+    if (filters.ownerId) {
+      rooms = rooms.filter((r) => r.ownerId === filters.ownerId);
+    }
     if (filters.hotelId && filters.hotelId !== 'ALL') {
       rooms = rooms.filter((r) => r.hotelId === filters.hotelId);
     }
@@ -194,6 +275,7 @@ export class LocalEmulatorStore {
     const now = new Date().toISOString();
     const doc = {
       ...roomPayload,
+      ownerId: hotel.ownerId || DEFAULT_DEMO_OWNER_ID,
       hotelName: hotel.name,
       stayCategory: hotel.stayCategory || 'Hotel',
       zone: hotel.zone,
@@ -264,6 +346,10 @@ export class LocalEmulatorStore {
 
   async listReservations(filters = {}) {
     let items = [...this.state.reservations];
+    if (Array.isArray(filters.hotelIds)) {
+      const allowed = new Set(filters.hotelIds);
+      items = items.filter((r) => allowed.has(r.hotelId));
+    }
     if (filters.hotelId && filters.hotelId !== 'ALL') {
       items = items.filter((r) => r.hotelId === filters.hotelId);
     }
@@ -552,6 +638,10 @@ export class LocalEmulatorStore {
 
   async listWaitlist(filters = {}) {
     let entries = [...this.state.waitlist];
+    if (Array.isArray(filters.hotelIds)) {
+      const allowed = new Set(filters.hotelIds);
+      entries = entries.filter((w) => allowed.has(w.hotelId));
+    }
     if (filters.hotelId && filters.hotelId !== 'ALL') {
       entries = entries.filter((w) => w.hotelId === filters.hotelId);
     }
@@ -673,6 +763,10 @@ export class LocalEmulatorStore {
 
   async listAuditLogs(filters = {}) {
     let logs = [...this.state.auditLogs];
+    if (Array.isArray(filters.hotelIds)) {
+      const allowed = new Set(filters.hotelIds);
+      logs = logs.filter((l) => l.hotelId && allowed.has(l.hotelId));
+    }
     if (filters.hotelId && filters.hotelId !== 'ALL') {
       logs = logs.filter((l) => l.hotelId === filters.hotelId);
     }
@@ -681,6 +775,51 @@ export class LocalEmulatorStore {
     }
     const limit = Math.min(200, Number(filters.limit || 60));
     return clone(logs.slice(0, limit));
+  }
+
+  async recordActivityEvent(event) {
+    this.state.hotelActivityEvents = this.state.hotelActivityEvents || [];
+    const hotel = event.hotelId ? this.state.hotels.find((h) => h.hotelId === event.hotelId) : null;
+    const record = {
+      id: `evt-${crypto.randomUUID().slice(0, 10)}`,
+      hotelId: event.hotelId || '',
+      ownerId: event.ownerId || hotel?.ownerId || DEFAULT_DEMO_OWNER_ID,
+      roomId: event.roomId || '',
+      roomNumber: event.roomNumber || event.roomId || '',
+      guestId: event.guestId || '',
+      guestName: event.guestName || 'Guest',
+      guestEmail: event.guestEmail || '',
+      eventType: event.eventType,
+      summary: event.summary || '',
+      amount: event.amount !== undefined && event.amount !== null ? Number(event.amount) : null,
+      createdAt: event.createdAt || new Date().toISOString()
+    };
+    this.state.hotelActivityEvents.unshift(record);
+    if (this.state.hotelActivityEvents.length > 500) {
+      this.state.hotelActivityEvents = this.state.hotelActivityEvents.slice(0, 500);
+    }
+    this.saveState();
+    return clone(record);
+  }
+
+  async listActivityEvents(filters = {}) {
+    this.state.hotelActivityEvents = this.state.hotelActivityEvents || [];
+    let events = [...this.state.hotelActivityEvents];
+    if (filters.ownerId) {
+      events = events.filter((e) => e.ownerId === filters.ownerId);
+    }
+    if (Array.isArray(filters.hotelIds)) {
+      const allowed = new Set(filters.hotelIds);
+      events = events.filter((e) => allowed.has(e.hotelId));
+    }
+    if (filters.hotelId && filters.hotelId !== 'ALL') {
+      events = events.filter((e) => e.hotelId === filters.hotelId);
+    }
+    if (filters.eventType && filters.eventType !== 'ALL') {
+      events = events.filter((e) => e.eventType === filters.eventType);
+    }
+    const limit = Math.min(200, Number(filters.limit || 80));
+    return clone(events.slice(0, limit));
   }
 
   async recordTelemetry(event) {
@@ -925,7 +1064,7 @@ export class LocalEmulatorStore {
         ((entry.targetMaxPrice && updatedRoom.pricePerNight <= entry.targetMaxPrice) ||
           (entry.savedPricePerNight && updatedRoom.pricePerNight < entry.savedPricePerNight))
       ) {
-        entry.lastAlertMessage = `Price dropped to $${updatedRoom.pricePerNight}/night!`;
+        entry.lastAlertMessage = `Price dropped to ₹${updatedRoom.pricePerNight}/night!`;
         entry.alertedAt = now;
         changed = true;
       } else if (entry.alertOnAvailable && updatedRoom.roomStatus === 'Available') {
