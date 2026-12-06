@@ -665,31 +665,37 @@ export class CloudHybridStore {
 
   async findCloudAccountByEmail(email) {
     const normalizedEmail = this.normalizeEmail(email);
-    const { data: profile } = await this.supabaseAdmin
+    const { data: profile, error: profileError } = await this.supabaseAdmin
       .from('profiles')
       .select('id, email, full_name, role')
       .ilike('email', normalizedEmail)
       .maybeSingle();
-
-    let authUser = null;
-    let page = 1;
-    while (!authUser) {
-      const { data: listData, error: listError } = await this.supabaseAdmin.auth.admin.listUsers({
-        page,
-        perPage: 1000
-      });
-      if (listError) {
-        throw new AppError(500, listError.message || 'Unable to query Supabase users.', 'SUPABASE_AUTH_ERROR');
-      }
-      const users = listData?.users || [];
-      authUser = users.find((u) => this.normalizeEmail(u.email) === normalizedEmail) || null;
-      if (authUser || users.length < 1000) break;
-      page += 1;
+    if (profileError) {
+      throw new AppError(500, profileError.message || 'Unable to query user profile.', 'SUPABASE_ERROR');
     }
 
-    if (!authUser && profile?.id) {
-      const { data: userLookup } = await this.supabaseAdmin.auth.admin.getUserById(profile.id);
+    let authUser = null;
+    if (profile?.id) {
+      const { data: userLookup, error: lookupError } = await this.supabaseAdmin.auth.admin.getUserById(profile.id);
+      if (lookupError) {
+        throw new AppError(500, lookupError.message || 'Unable to query Supabase user.', 'SUPABASE_AUTH_ERROR');
+      }
       authUser = userLookup?.user || null;
+    } else {
+      let page = 1;
+      while (!authUser) {
+        const { data: listData, error: listError } = await this.supabaseAdmin.auth.admin.listUsers({
+          page,
+          perPage: 1000
+        });
+        if (listError) {
+          throw new AppError(500, listError.message || 'Unable to query Supabase users.', 'SUPABASE_AUTH_ERROR');
+        }
+        const users = listData?.users || [];
+        authUser = users.find((u) => this.normalizeEmail(u.email) === normalizedEmail) || null;
+        if (authUser || users.length < 1000) break;
+        page += 1;
+      }
     }
 
     const isConfirmed = Boolean(authUser?.email_confirmed_at || authUser?.confirmed_at);

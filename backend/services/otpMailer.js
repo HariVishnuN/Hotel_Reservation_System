@@ -18,6 +18,9 @@ function getSmtpTransporter() {
       host: config.otp.smtpHost,
       port: config.otp.smtpPort,
       secure: config.otp.smtpSecure,
+      connectionTimeout: 8000,
+      greetingTimeout: 8000,
+      socketTimeout: 10000,
       auth: {
         user: config.otp.smtpUser,
         pass: config.otp.smtpPass
@@ -54,22 +57,6 @@ export async function dispatchOtpEmail({ email, fullName, otpCode, role, expires
     </div>
   `;
 
-  const transporter = getSmtpTransporter();
-  if (transporter) {
-    try {
-      const info = await transporter.sendMail({
-        from: config.otp.fromEmail,
-        to: email,
-        subject,
-        text: textBody,
-        html: htmlBody
-      });
-      return { channel: 'smtp_nodemailer', delivered: true, recipient: email, messageId: info.messageId || messageId };
-    } catch (err) {
-      return { channel: 'smtp_failed_fallback_outbox', delivered: false, recipient: email, messageId, error: err.message };
-    }
-  }
-
   if (config.otp.resendApiKey) {
     try {
       const response = await fetch('https://api.resend.com/emails', {
@@ -85,13 +72,43 @@ export async function dispatchOtpEmail({ email, fullName, otpCode, role, expires
           text: textBody,
           html: htmlBody
         }),
-        signal: AbortSignal.timeout(5000)
+        signal: AbortSignal.timeout(8000)
       });
+      const data = await response.json().catch(() => ({}));
       if (response.ok) {
-        const resJson = await response.json().catch(() => ({}));
-        return { channel: 'resend_api', delivered: true, recipient: email, messageId: resJson.id || messageId };
+        return { channel: 'resend_api', delivered: true, recipient: email, messageId: data.id || messageId };
       }
-    } catch {
+      return {
+        channel: 'resend_api_failed',
+        delivered: false,
+        recipient: email,
+        messageId,
+        error: data?.message || data?.error || `Resend HTTP ${response.status}`
+      };
+    } catch (err) {
+      return {
+        channel: 'resend_api_failed',
+        delivered: false,
+        recipient: email,
+        messageId,
+        error: err.message
+      };
+    }
+  }
+
+  const transporter = getSmtpTransporter();
+  if (transporter) {
+    try {
+      const info = await transporter.sendMail({
+        from: config.otp.fromEmail,
+        to: email,
+        subject,
+        text: textBody,
+        html: htmlBody
+      });
+      return { channel: 'smtp_nodemailer', delivered: true, recipient: email, messageId: info.messageId || messageId };
+    } catch (err) {
+      return { channel: 'smtp_failed_fallback_outbox', delivered: false, recipient: email, messageId, error: err.message };
     }
   }
 
