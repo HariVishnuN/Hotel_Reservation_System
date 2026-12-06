@@ -26,6 +26,31 @@ function isSchemaDriftError(error) {
   );
 }
 
+function extractMissingColumn(error) {
+  const msg = String(error?.message || '');
+  const pgrstMatch = msg.match(/Could not find the '([^']+)' column/i);
+  if (pgrstMatch) return pgrstMatch[1];
+  const pgQuoted = msg.match(/column "([^"]+)"/i);
+  if (pgQuoted) return pgQuoted[1];
+  const pgDotted = msg.match(/column [a-z0-9_]+\.([a-z0-9_]+) does not exist/i);
+  if (pgDotted) return pgDotted[1];
+  return null;
+}
+
+function mergeReservationMeta(mapped, expressPassOverrides, reservationMetaOverrides) {
+  const meta = reservationMetaOverrides?.get(mapped.reservationId);
+  const express = expressPassOverrides?.get(mapped.reservationId);
+  const merged = meta ? { ...mapped, ...meta } : { ...mapped };
+  if (express || meta?.expressCheckIn) {
+    merged.expressCheckIn = {
+      ...(mapped.expressCheckIn || {}),
+      ...(meta?.expressCheckIn || {}),
+      ...(express || {})
+    };
+  }
+  return merged;
+}
+
 function mapHotelFromDb(row, override = null) {
   const autopilotRaw = row.yield_autopilot && Object.keys(row.yield_autopilot).length > 0
     ? row.yield_autopilot
@@ -124,8 +149,10 @@ export class CloudHybridStore {
     this.pendingOtps = new Map();
     this.expressPassOverrides = new Map();
     this.hotelMetaOverrides = new Map();
+    this.reservationMetaOverrides = new Map();
     this.metaHydrated = false;
     this.activityCache = [];
+    this.fallbackActivityEvents = [];
     this.idempotencyCache = new Map();
   }
 
@@ -614,14 +641,13 @@ export class CloudHybridStore {
 
     const { data, error } = await query;
     if (error) throw new AppError(500, error.message, 'SUPABASE_ERROR');
-    return (data || []).map((row) => {
-      const mapped = mapReservationFromDb(row);
-      const cached = this.expressPassOverrides.get(mapped.reservationId);
-      if (cached) {
-        mapped.expressCheckIn = { ...(mapped.expressCheckIn || {}), ...cached };
-      }
-      return mapped;
-    });
+    return (data || []).map((row) =>
+      mergeReservationMeta(
+        mapReservationFromDb(row),
+        this.expressPassOverrides,
+        this.reservationMetaOverrides
+      )
+    );
   }
 
   async getReservation(reservationId) {
@@ -632,12 +658,87 @@ export class CloudHybridStore {
       .maybeSingle();
     if (error) throw new AppError(500, error.message, 'SUPABASE_ERROR');
     if (!data) return null;
-    const mapped = mapReservationFromDb(data);
-    const cached = this.expressPassOverrides.get(mapped.reservationId);
-    if (cached) {
-      mapped.expressCheckIn = { ...(mapped.expressCheckIn || {}), ...cached };
+    return mergeReservationMeta(
+      mapReservationFromDb(data),
+      this.expressPassOverrides,
+      this.reservationMetaOverrides
+    );
+  }
+
+  async insertReservationWithSchemaFallback(payload) {
+    const nights = Math.max(
+      1,
+      Math.round((Date.parse(payload.checkOutDate) - Date.parse(payload.checkInDate)) / (24 * 60 * 60 * 1000))
+    );
+    const fullRow = {
+      reservation_id: payload.reservationId,
+      hotel_id: payload.hotelId,
+      room_id: payload.roomId,
+      room_type: payload.roomType,
+      user_id: payload.userId,
+      guest_name: payload.guestName,
+      guest_email: payload.guestEmail,
+      guests_count: payload.guestsCount,
+      check_in_date: payload.checkInDate,
+      check_out_date: payload.checkOutDate,
+      nights,
+      base_price_per_night: payload.basePricePerNight,
+      effective_price_per_night: payload.effectivePricePerNight,
+      dynamic_pricing_factor: payload.dynamicPricingFactor,
+      dynamic_pricing_label: payload.dynamicPricingLabel,
+      room_subtotal: payload.roomSubtotal,
+      taxes_and_fees: payload.taxesAndFees,
+      total_amount: payload.totalAmount,
+      booking_status: 'Confirmed',
+      special_requests: payload.specialRequests || ''
+    };
+    if (payload.idempotencyKey) fullRow.idempotency_key = payload.idempotencyKey;
+    if (payload.subtotalAmount !== undefined) fullRow.subtotal_amount = payload.subtotalAmount;
+    if (payload.gstAmount !== undefined) fullRow.gst_amount = payload.gstAmount;
+    if (payload.ownerId) fullRow.owner_id = payload.ownerId;
+    if (payload.yieldAdjustment !== undefined) fullRow.yield_adjustment = payload.yieldAdjustment;
+    if (payload.expressCheckIn) fullRow.express_check_in = payload.expressCheckIn;
+
+    const candidateRow = { ...fullRow };
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const { data, error } = await this.supabaseAdmin
+        .from('reservations')
+        .insert(candidateRow)
+        .select('*')
+        .single();
+      if (!error) return data;
+
+      if (error.code === '23P01' || error.message?.includes('DATE_OVERLAP_CONFLICT')) {
+        throw new AppError(
+          409,
+          `Room ${payload.roomId} is already reserved for overlapping dates. Join the waitlist or choose another room.`,
+          'DATE_OVERLAP_CONFLICT'
+        );
+      }
+
+      if (isSchemaDriftError(error) || error.code === 'PGRST204' || error.code === '42703') {
+        const missingCol = extractMissingColumn(error);
+        if (missingCol && Object.prototype.hasOwnProperty.call(candidateRow, missingCol)) {
+          delete candidateRow[missingCol];
+          continue;
+        }
+        let strippedAny = false;
+        for (const optCol of ['idempotency_key', 'subtotal_amount', 'gst_amount', 'owner_id', 'yield_adjustment', 'express_check_in', 'nights']) {
+          if (Object.prototype.hasOwnProperty.call(candidateRow, optCol)) {
+            delete candidateRow[optCol];
+            strippedAny = true;
+          }
+        }
+        if (strippedAny) continue;
+      }
+
+      console.error('[cloudHybridStore.createBooking]', error);
+      throw new AppError(500, error.message || 'Failed to insert reservation.', 'SUPABASE_ERROR');
     }
-    return mapped;
+
+    const err = new Error('Reservation insert exceeded schema-drift retry attempts.');
+    console.error('[cloudHybridStore.createBooking]', err);
+    throw new AppError(500, err.message, 'SUPABASE_ERROR');
   }
 
   async createReservationAtomic(payload, options = {}) {
@@ -645,97 +746,146 @@ export class CloudHybridStore {
       const cacheKey = `${payload.userId}:${payload.idempotencyKey}`;
       const cachedId = this.idempotencyCache.get(cacheKey);
       if (cachedId) {
-        const existing = await this.getReservation(cachedId);
+        const existing = await this.getReservation(cachedId).catch(() => null);
         if (existing) return { ...existing, idempotentReplay: true };
       }
-      const { data: existingRow } = await this.supabaseAdmin
-        .from('reservations')
-        .select('*')
-        .eq('user_id', payload.userId)
-        .eq('idempotency_key', payload.idempotencyKey)
-        .maybeSingle()
-        .catch(() => ({ data: null }));
-      if (existingRow) {
-        return { ...mapReservationFromDb(existingRow), idempotentReplay: true };
+      try {
+        const { data: existingRow, error: idempErr } = await this.supabaseAdmin
+          .from('reservations')
+          .select('*')
+          .eq('user_id', payload.userId)
+          .eq('idempotency_key', payload.idempotencyKey)
+          .maybeSingle();
+        if (!idempErr && existingRow) {
+          return {
+            ...mergeReservationMeta(
+              mapReservationFromDb(existingRow),
+              this.expressPassOverrides,
+              this.reservationMetaOverrides
+            ),
+            idempotentReplay: true
+          };
+        }
+      } catch {
+        // Ignore schema drift when idempotency_key column is absent in Supabase
       }
     }
 
     return withRoomLock(`${payload.hotelId}:${payload.roomId}`, async (lockWaitMs) => {
-      if (typeof options.onLockAcquired === 'function') {
-        options.onLockAcquired(lockWaitMs);
-      }
-      if (payload.idempotencyKey) {
-        const cachedId = this.idempotencyCache.get(`${payload.userId}:${payload.idempotencyKey}`);
-        if (cachedId) {
-          const existing = await this.getReservation(cachedId);
-          if (existing) return { ...existing, idempotentReplay: true };
+      try {
+        if (typeof options.onLockAcquired === 'function') {
+          options.onLockAcquired(lockWaitMs);
         }
-      }
-      const room = await this.getRoom(payload.hotelId, payload.roomId);
-      if (!room) throw new AppError(404, `Room ${payload.roomId} not found at ${payload.hotelId}`, 'ROOM_NOT_FOUND');
-      if (room.roomStatus === 'Maintenance') {
-        throw new AppError(409, `Room ${payload.roomId} is under Maintenance.`, 'ROOM_UNDER_MAINTENANCE');
-      }
-      if (payload.guestsCount > room.roomCapacity) {
-        throw new AppError(400, `Guest count (${payload.guestsCount}) exceeds room capacity (${room.roomCapacity}).`, 'CAPACITY_EXCEEDED');
-      }
-
-      const { data, error } = await this.supabaseAdmin.rpc('create_reservation_atomic', {
-        p_reservation_id: payload.reservationId,
-        p_hotel_id: payload.hotelId,
-        p_room_id: payload.roomId,
-        p_room_type: payload.roomType,
-        p_user_id: payload.userId,
-        p_guest_name: payload.guestName,
-        p_guest_email: payload.guestEmail,
-        p_guests_count: payload.guestsCount,
-        p_check_in_date: payload.checkInDate,
-        p_check_out_date: payload.checkOutDate,
-        p_base_price_per_night: payload.basePricePerNight,
-        p_effective_price_per_night: payload.effectivePricePerNight,
-        p_dynamic_pricing_factor: payload.dynamicPricingFactor,
-        p_dynamic_pricing_label: payload.dynamicPricingLabel,
-        p_room_subtotal: payload.roomSubtotal,
-        p_taxes_and_fees: payload.taxesAndFees,
-        p_total_amount: payload.totalAmount,
-        p_special_requests: payload.specialRequests || ''
-      });
-
-      if (error) {
-        if (error.code === '23P01' || error.message?.includes('DATE_OVERLAP_CONFLICT')) {
-          throw new AppError(
-            409,
-            `Room ${payload.roomId} is already reserved for overlapping dates. Join the waitlist or choose another room.`,
-            'DATE_OVERLAP_CONFLICT'
-          );
+        if (payload.idempotencyKey) {
+          const cachedId = this.idempotencyCache.get(`${payload.userId}:${payload.idempotencyKey}`);
+          if (cachedId) {
+            const existing = await this.getReservation(cachedId).catch(() => null);
+            if (existing) return { ...existing, idempotentReplay: true };
+          }
         }
-        throw new AppError(500, error.message, 'SUPABASE_ERROR');
-      }
-
-      const nextBookedRanges = [
-        ...(room.bookedRanges || []),
-        {
-          reservationId: payload.reservationId,
-          checkInDate: payload.checkInDate,
-          checkOutDate: payload.checkOutDate,
-          bookingStatus: 'Confirmed'
+        const room = await this.getRoom(payload.hotelId, payload.roomId);
+        if (!room) throw new AppError(404, `Room ${payload.roomId} not found at ${payload.hotelId}`, 'ROOM_NOT_FOUND');
+        if (room.roomStatus === 'Maintenance') {
+          throw new AppError(409, `Room ${payload.roomId} is under Maintenance.`, 'ROOM_UNDER_MAINTENANCE');
         }
-      ];
-      await this.updateRoom(payload.hotelId, payload.roomId, {
-        roomStatus: room.roomStatus === 'Available' ? 'Reserved' : room.roomStatus,
-        bookedRanges: nextBookedRanges
-      }).catch(() => {});
+        if (payload.guestsCount > room.roomCapacity) {
+          throw new AppError(400, `Guest count (${payload.guestsCount}) exceeds room capacity (${room.roomCapacity}).`, 'CAPACITY_EXCEEDED');
+        }
 
-      const mapped = mapReservationFromDb(data);
-      if (payload.idempotencyKey) {
-        this.idempotencyCache.set(`${payload.userId}:${payload.idempotencyKey}`, mapped.reservationId);
-        await this.supabaseAdmin
-          .from('reservations')
-          .update({ idempotency_key: payload.idempotencyKey })
-          .eq('reservation_id', mapped.reservationId)
-          .then(() => {}, () => {});
+        let rowData = null;
+        const { data, error } = await this.supabaseAdmin.rpc('create_reservation_atomic', {
+          p_reservation_id: payload.reservationId,
+          p_hotel_id: payload.hotelId,
+          p_room_id: payload.roomId,
+          p_room_type: payload.roomType,
+          p_user_id: payload.userId,
+          p_guest_name: payload.guestName,
+          p_guest_email: payload.guestEmail,
+          p_guests_count: payload.guestsCount,
+          p_check_in_date: payload.checkInDate,
+          p_check_out_date: payload.checkOutDate,
+          p_base_price_per_night: payload.basePricePerNight,
+          p_effective_price_per_night: payload.effectivePricePerNight,
+          p_dynamic_pricing_factor: payload.dynamicPricingFactor,
+          p_dynamic_pricing_label: payload.dynamicPricingLabel,
+          p_room_subtotal: payload.roomSubtotal,
+          p_taxes_and_fees: payload.taxesAndFees,
+          p_total_amount: payload.totalAmount,
+          p_special_requests: payload.specialRequests || ''
+        });
+
+        if (error) {
+          if (error.code === '23P01' || error.message?.includes('DATE_OVERLAP_CONFLICT')) {
+            throw new AppError(
+              409,
+              `Room ${payload.roomId} is already reserved for overlapping dates. Join the waitlist or choose another room.`,
+              'DATE_OVERLAP_CONFLICT'
+            );
+          }
+          if (
+            isSchemaDriftError(error) ||
+            error.code === 'PGRST202' ||
+            error.code === '42883' ||
+            /create_reservation_atomic/i.test(error.message || '')
+          ) {
+            rowData = await this.insertReservationWithSchemaFallback(payload);
+          } else {
+            console.error('[cloudHybridStore.createBooking]', error);
+            throw new AppError(500, error.message, 'SUPABASE_ERROR');
+          }
+        } else {
+          rowData = data;
+        }
+
+        const nextBookedRanges = [
+          ...(room.bookedRanges || []),
+          {
+            reservationId: payload.reservationId,
+            checkInDate: payload.checkInDate,
+            checkOutDate: payload.checkOutDate,
+            bookingStatus: 'Confirmed'
+          }
+        ];
+        await this.updateRoom(payload.hotelId, payload.roomId, {
+          roomStatus: room.roomStatus === 'Available' ? 'Reserved' : room.roomStatus,
+          bookedRanges: nextBookedRanges
+        }).catch(() => {});
+
+        const mapped = mapReservationFromDb(rowData);
+        const extraMeta = {};
+        if (payload.idempotencyKey) extraMeta.idempotencyKey = payload.idempotencyKey;
+        if (payload.subtotalAmount !== undefined) extraMeta.subtotalAmount = payload.subtotalAmount;
+        if (payload.gstAmount !== undefined) extraMeta.gstAmount = payload.gstAmount;
+        if (payload.ownerId) extraMeta.ownerId = payload.ownerId;
+        if (payload.yieldAdjustment !== undefined) extraMeta.yieldAdjustment = payload.yieldAdjustment;
+        if (payload.expressCheckIn) extraMeta.expressCheckIn = payload.expressCheckIn;
+        if (Object.keys(extraMeta).length > 0) {
+          this.reservationMetaOverrides.set(mapped.reservationId, extraMeta);
+        }
+
+        if (payload.idempotencyKey) {
+          this.idempotencyCache.set(`${payload.userId}:${payload.idempotencyKey}`, mapped.reservationId);
+          try {
+            await this.supabaseAdmin
+              .from('reservations')
+              .update({ idempotency_key: payload.idempotencyKey })
+              .eq('reservation_id', mapped.reservationId);
+          } catch {
+            // Ignore if idempotency_key column does not exist in Supabase schema
+          }
+        }
+
+        return mergeReservationMeta(mapped, this.expressPassOverrides, this.reservationMetaOverrides);
+      } catch (err) {
+        if (!(err instanceof AppError)) {
+          console.error('[cloudHybridStore.createBooking]', err);
+          throw new AppError(500, err.message || 'Internal cloud booking error.', 'SUPABASE_ERROR');
+        }
+        if (err.statusCode >= 500) {
+          console.error('[cloudHybridStore.createBooking]', err);
+        }
+        throw err;
       }
-      return mapped;
     });
   }
 
@@ -1162,32 +1312,46 @@ export class CloudHybridStore {
       this.activityCache = this.activityCache.slice(0, 400);
     }
 
-    const { error } = await this.supabaseAdmin.from('hotel_activity_events').insert({
-      id: record.id,
-      hotel_id: record.hotelId,
-      owner_id: record.ownerId,
-      room_id: record.roomId,
-      room_number: record.roomNumber,
-      guest_id: record.guestId,
-      guest_name: record.guestName,
-      guest_email: record.guestEmail,
-      event_type: record.eventType,
-      summary: record.summary,
-      amount: record.amount,
-      created_at: record.createdAt
-    });
-
-    if (error && isSchemaDriftError(error)) {
-      await this.appendAuditLog({
-        actorId: record.guestId || 'guest',
-        actorEmail: record.guestEmail || 'guest@aetherstay.cloud',
-        actorRole: 'guest',
-        action: 'HOTEL_ACTIVITY_EVENT',
-        entityType: 'activity',
-        entityId: record.id,
-        hotelId: record.hotelId,
-        metadata: { activityEvent: record }
+    try {
+      const { error } = await this.supabaseAdmin.from('hotel_activity_events').insert({
+        id: record.id,
+        hotel_id: record.hotelId,
+        owner_id: record.ownerId,
+        room_id: record.roomId,
+        room_number: record.roomNumber,
+        guest_id: record.guestId,
+        guest_name: record.guestName,
+        guest_email: record.guestEmail,
+        event_type: record.eventType,
+        summary: record.summary,
+        amount: record.amount,
+        created_at: record.createdAt
       });
+
+      if (error) {
+        this.fallbackActivityEvents.unshift(record);
+        if (this.fallbackActivityEvents.length > 400) {
+          this.fallbackActivityEvents = this.fallbackActivityEvents.slice(0, 400);
+        }
+        if (isSchemaDriftError(error)) {
+          await this.appendAuditLog({
+            actorId: record.guestId || 'guest',
+            actorEmail: record.guestEmail || 'guest@aetherstay.cloud',
+            actorRole: 'guest',
+            action: 'HOTEL_ACTIVITY_EVENT',
+            entityType: 'activity',
+            entityId: record.id,
+            hotelId: record.hotelId,
+            metadata: { activityEvent: record }
+          }).catch(() => {});
+        }
+      }
+    } catch (err) {
+      console.error('[cloudHybridStore.recordActivityEvent]', err);
+      this.fallbackActivityEvents.unshift(record);
+      if (this.fallbackActivityEvents.length > 400) {
+        this.fallbackActivityEvents = this.fallbackActivityEvents.slice(0, 400);
+      }
     }
     return record;
   }
@@ -1196,53 +1360,60 @@ export class CloudHybridStore {
     const merged = new Map();
     const limit = Math.min(200, Number(filters.limit || 80));
 
-    let query = this.supabaseAdmin
-      .from('hotel_activity_events')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(limit);
-    if (filters.ownerId) query = query.eq('owner_id', filters.ownerId);
-    if (Array.isArray(filters.hotelIds)) {
-      if (filters.hotelIds.length === 0) return [];
-      query = query.in('hotel_id', filters.hotelIds);
-    } else if (filters.hotelId && filters.hotelId !== 'ALL') {
-      query = query.eq('hotel_id', filters.hotelId);
-    }
-    if (filters.eventType && filters.eventType !== 'ALL') {
-      query = query.eq('event_type', filters.eventType);
-    }
-
-    const { data, error } = await query;
-    if (!error && Array.isArray(data)) {
-      for (const row of data) {
-        merged.set(row.id, {
-          id: row.id,
-          hotelId: row.hotel_id,
-          ownerId: row.owner_id,
-          roomId: row.room_id || '',
-          roomNumber: row.room_number || row.room_id || '',
-          guestId: row.guest_id || '',
-          guestName: row.guest_name || 'Guest',
-          guestEmail: row.guest_email || '',
-          eventType: row.event_type,
-          summary: row.summary || '',
-          amount: row.amount !== null && row.amount !== undefined ? Number(row.amount) : null,
-          createdAt: row.created_at
-        });
-      }
-    } else if (error && isSchemaDriftError(error)) {
-      const { data: auditFallback } = await this.supabaseAdmin
-        .from('audit_logs')
-        .select('metadata')
-        .eq('action', 'HOTEL_ACTIVITY_EVENT')
+    try {
+      let query = this.supabaseAdmin
+        .from('hotel_activity_events')
+        .select('*')
         .order('created_at', { ascending: false })
-        .limit(200);
-      for (const row of auditFallback || []) {
-        const ev = row.metadata?.activityEvent;
-        if (ev?.id) merged.set(ev.id, ev);
+        .limit(limit);
+      if (filters.ownerId) query = query.eq('owner_id', filters.ownerId);
+      if (Array.isArray(filters.hotelIds)) {
+        if (filters.hotelIds.length === 0) return [];
+        query = query.in('hotel_id', filters.hotelIds);
+      } else if (filters.hotelId && filters.hotelId !== 'ALL') {
+        query = query.eq('hotel_id', filters.hotelId);
       }
+      if (filters.eventType && filters.eventType !== 'ALL') {
+        query = query.eq('event_type', filters.eventType);
+      }
+
+      const { data, error } = await query;
+      if (!error && Array.isArray(data)) {
+        for (const row of data) {
+          merged.set(row.id, {
+            id: row.id,
+            hotelId: row.hotel_id,
+            ownerId: row.owner_id,
+            roomId: row.room_id || '',
+            roomNumber: row.room_number || row.room_id || '',
+            guestId: row.guest_id || '',
+            guestName: row.guest_name || 'Guest',
+            guestEmail: row.guest_email || '',
+            eventType: row.event_type,
+            summary: row.summary || '',
+            amount: row.amount !== null && row.amount !== undefined ? Number(row.amount) : null,
+            createdAt: row.created_at
+          });
+        }
+      } else if (error && isSchemaDriftError(error)) {
+        const { data: auditFallback } = await this.supabaseAdmin
+          .from('audit_logs')
+          .select('metadata')
+          .eq('action', 'HOTEL_ACTIVITY_EVENT')
+          .order('created_at', { ascending: false })
+          .limit(200);
+        for (const row of auditFallback || []) {
+          const ev = row.metadata?.activityEvent;
+          if (ev?.id) merged.set(ev.id, ev);
+        }
+      }
+    } catch (err) {
+      console.error('[cloudHybridStore.listActivityEvents]', err);
     }
 
+    for (const fallbackEv of this.fallbackActivityEvents) {
+      if (!merged.has(fallbackEv.id)) merged.set(fallbackEv.id, fallbackEv);
+    }
     for (const cached of this.activityCache) {
       if (!merged.has(cached.id)) merged.set(cached.id, cached);
     }
