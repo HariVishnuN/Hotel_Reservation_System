@@ -181,7 +181,18 @@ function AppContent() {
       ...prev,
       hotelId: stay.hotelId,
       zone: 'ALL',
-      search: ''
+      stayCategory: 'ALL',
+      cityArea: 'ALL',
+      roomType: 'ALL',
+      minCapacity: '',
+      minPrice: '',
+      maxPrice: '',
+      facilities: [],
+      availableOnly: false,
+      search: '',
+      ...(stay.checkIn && stay.checkOut && stay.checkOut > stay.checkIn
+        ? { checkIn: stay.checkIn, checkOut: stay.checkOut }
+        : {})
     }));
     setPrefillBooking({
       hotelId: stay.hotelId,
@@ -215,7 +226,9 @@ function AppContent() {
     return <AuthPage onAuthenticated={() => navigate('/dashboard', { replace: true })} />;
   }
 
-  const waitlistNotifiedCount = waitlist.filter((w) => w.status === 'Notified').length;
+  const waitlistNotifiedCount = waitlist.filter(
+    (w) => w.status === 'Notified' || w.status === 'promoted'
+  ).length;
 
   const renderPage = () => {
     if (pathname === '/rooms') {
@@ -265,6 +278,7 @@ function AppContent() {
         savedStays={savedStays}
         filters={filters}
         onUpdateFilters={handleUpdateFilters}
+        onSelectRecommendation={handleBookAgain}
         loading={roomsLoading}
       />
     );

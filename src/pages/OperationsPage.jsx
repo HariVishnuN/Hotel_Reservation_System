@@ -122,7 +122,7 @@ export function OperationsPage({ hotels, onDataMutated }) {
       const notified = res.notifiedWaitlist?.length || 0;
       addToast(
         notified > 0
-          ? `Reservation ${reservationId} (${action}) completed. ${notified} waitlist alert(s) sent.`
+          ? `Reservation ${reservationId} (${action}) completed. ${notified} waitlist guest promoted!`
           : `Reservation ${reservationId} (${action}) completed.`,
         { title: 'Front Desk Updated' }
       );
@@ -130,6 +130,19 @@ export function OperationsPage({ hotels, onDataMutated }) {
       onDataMutated();
     } catch (err) {
       addToast(err.message, { type: 'error', title: 'Operation Failed' });
+    }
+  };
+
+  const handleVerifyExpressPass = async (reservationId) => {
+    try {
+      const res = await apiRequest(`/api/reservations/${reservationId}/verify-express-pass`, { method: 'PATCH' });
+      addToast(res.message || `Express Pass verified for ${reservationId}.`, {
+        title: 'Zero-Queue Express Check-In'
+      });
+      loadOperationsData();
+      onDataMutated();
+    } catch (err) {
+      addToast(err.message, { type: 'error', title: 'Verification Failed' });
     }
   };
 
@@ -257,7 +270,7 @@ export function OperationsPage({ hotels, onDataMutated }) {
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>Reservation ID</th>
+                      <th>Reservation & Pass</th>
                       <th>Guest</th>
                       <th>Hotel & Room</th>
                       <th>Stay Dates</th>
@@ -270,11 +283,22 @@ export function OperationsPage({ hotels, onDataMutated }) {
                     {filteredReservations.map((res) => (
                       <tr key={res.reservationId}>
                         <td>
-                          <span className="room-id-tag">{res.reservationId}</span>
+                          <div className="room-id-tag">{res.reservationId}</div>
+                          {res.expressCheckIn?.code && (
+                            <div style={{ marginTop: '4px', fontSize: '0.73rem' }}>
+                              <span className="mono" style={{ fontWeight: 700, color: '#0f766e' }}>
+                                {res.expressCheckIn.code}
+                              </span>{' '}
+                              <span className="facility-pill">{res.expressCheckIn.roomReadiness || 'READY'}</span>
+                            </div>
+                          )}
                         </td>
                         <td>
                           <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{res.guestName}</div>
-                          <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>{res.guestEmail}</div>
+                          <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                            {res.guestEmail}
+                            {res.expressCheckIn?.arrivalWindow ? ` • Arrival ${res.expressCheckIn.arrivalWindow}` : ''}
+                          </div>
                         </td>
                         <td>
                           <strong>{res.hotelId}</strong> • {res.roomId}
@@ -293,13 +317,22 @@ export function OperationsPage({ hotels, onDataMutated }) {
                         <td>
                           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                             {res.bookingStatus === 'Confirmed' && (
-                              <button
-                                type="button"
-                                className="btn btn-primary btn-sm"
-                                onClick={() => handleReservationAction(res.reservationId, 'check-in')}
-                              >
-                                Check In
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn btn-primary btn-sm"
+                                  onClick={() => handleVerifyExpressPass(res.reservationId)}
+                                >
+                                  Verify Express Pass
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => handleReservationAction(res.reservationId, 'check-in')}
+                                >
+                                  Check In
+                                </button>
+                              </>
                             )}
                             {res.bookingStatus === 'CheckedIn' && (
                               <button

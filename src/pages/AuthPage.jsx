@@ -310,7 +310,7 @@ export function AuthPage({ onAuthenticated }) {
         </aside>
 
         <main className="auth-panel-wrap">
-          <div className="card auth-card">
+          <div className="card glass-panel auth-card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', marginBottom: '18px', flexWrap: 'wrap' }}>
               <div>
                 <h2 style={{ fontSize: '1.4rem' }}>
@@ -410,7 +410,7 @@ export function AuthPage({ onAuthenticated }) {
                         inputMode="numeric"
                         autoComplete={idx === 0 ? 'one-time-code' : 'off'}
                         maxLength={6}
-                        className="otp-box"
+                        className={`otp-box ${digit ? 'filled' : ''}`}
                         value={digit}
                         onChange={(e) => handleOtpDigitChange(idx, e.target.value)}
                         onKeyDown={(e) => handleOtpKeyDown(idx, e)}

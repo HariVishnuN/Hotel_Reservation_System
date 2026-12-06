@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS public.reservations (
   total_amount NUMERIC(10,2) NOT NULL CHECK (total_amount >= 0),
   booking_status TEXT NOT NULL DEFAULT 'Confirmed' CHECK (booking_status IN ('Confirmed', 'CheckedIn', 'CheckedOut', 'Cancelled')),
   special_requests TEXT DEFAULT '',
+  express_check_in JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   CONSTRAINT valid_stay_dates CHECK (check_out_date > check_in_date),
@@ -130,9 +131,11 @@ CREATE TABLE IF NOT EXISTS public.waitlist_entries (
   guest_email TEXT NOT NULL,
   check_in_date DATE NOT NULL,
   check_out_date DATE NOT NULL,
-  status TEXT NOT NULL DEFAULT 'Waiting' CHECK (status IN ('Waiting', 'Notified', 'Fulfilled', 'Cancelled')),
+  status TEXT NOT NULL DEFAULT 'Waiting' CHECK (status IN ('Waiting', 'Notified', 'promoted', 'Fulfilled', 'Cancelled')),
   notification_payload JSONB,
   notified_at TIMESTAMPTZ,
+  promoted_at TIMESTAMPTZ,
+  hold_expires_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   CONSTRAINT valid_waitlist_dates CHECK (check_out_date > check_in_date)
 );

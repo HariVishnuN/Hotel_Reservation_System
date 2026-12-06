@@ -18,6 +18,7 @@ import { apiRequest, downloadReportFile } from '../services/apiClient.js';
 import { Breadcrumbs } from '../components/Breadcrumbs.jsx';
 import { KpiSkeletonGrid } from '../components/Skeletons.jsx';
 import { AnimatedNumber } from '../components/AnimatedNumber.jsx';
+import { RaceConditionArena } from '../components/RaceConditionArena.jsx';
 
 export function AnalyticsPage({ hotels, onDataMutated }) {
   const { isStaffOrAdmin } = useAuth();
@@ -30,6 +31,7 @@ export function AnalyticsPage({ hotels, onDataMutated }) {
   const [analytics, setAnalytics] = useState(null);
   const [health, setHealth] = useState(null);
   const [auditLogs, setAuditLogs] = useState([]);
+  const [allRooms, setAllRooms] = useState([]);
 
   const loadAnalyticsData = useCallback(async () => {
     if (!isStaffOrAdmin) return;
@@ -40,14 +42,16 @@ export function AnalyticsPage({ hotels, onDataMutated }) {
       if (hotelScope !== 'ALL') auditParams.set('hotelId', hotelScope);
       if (auditActionFilter !== 'ALL') auditParams.set('action', auditActionFilter);
 
-      const [analyticsRes, healthRes, auditRes] = await Promise.all([
+      const [analyticsRes, healthRes, auditRes, roomsRes] = await Promise.all([
         apiRequest(`/api/analytics${qs}`),
         apiRequest('/api/health'),
-        apiRequest(`/api/audit-logs?${auditParams.toString()}`)
+        apiRequest(`/api/audit-logs?${auditParams.toString()}`),
+        apiRequest(`/api/rooms${qs}`)
       ]);
       setAnalytics(analyticsRes);
       setHealth(healthRes);
       setAuditLogs(auditRes.logs || []);
+      setAllRooms(roomsRes.rooms || []);
     } catch (err) {
       addToast(err.message, { type: 'error', title: 'Analytics Load Failed' });
     } finally {
@@ -470,6 +474,10 @@ export function AnalyticsPage({ hotels, onDataMutated }) {
                 </table>
               </div>
             </div>
+          </div>
+
+          <div className="card glass-panel panel-card">
+            <RaceConditionArena rooms={allRooms} />
           </div>
         </>
       )}

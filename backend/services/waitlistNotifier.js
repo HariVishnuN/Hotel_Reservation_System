@@ -2,7 +2,8 @@ import { config } from '../config/env.js';
 
 export async function dispatchWaitlistWebhook(entry, context) {
   const payload = {
-    event: 'waitlist.room_available',
+    event: 'waitlist.promoted',
+    promotionStatus: 'promoted',
     waitlistId: entry.waitlistId,
     hotelId: entry.hotelId,
     roomId: context.roomId,
@@ -12,7 +13,9 @@ export async function dispatchWaitlistWebhook(entry, context) {
     checkInDate: entry.checkInDate,
     checkOutDate: entry.checkOutDate,
     triggeredBy: context.triggerAction,
-    notifiedAt: new Date().toISOString()
+    promotedAt: context.promotedAt,
+    holdExpiresAt: context.holdExpiresAt,
+    notifiedAt: context.promotedAt || new Date().toISOString()
   };
 
   if (config.waitlistWebhookUrl) {
@@ -29,5 +32,5 @@ export async function dispatchWaitlistWebhook(entry, context) {
     }
   }
 
-  return { ...payload, deliveryStatus: 'in_app_notified' };
+  return { ...payload, deliveryStatus: 'in_app_promoted' };
 }

@@ -158,7 +158,7 @@ export function RoomsPage({
     <div className="page-transition">
       <Breadcrumbs items={[{ label: 'Room Explorer & Trip Planner' }]} />
 
-      <div className="card filter-panel">
+      <div className="card glass-panel filter-panel">
         <div
           style={{
             display: 'flex',

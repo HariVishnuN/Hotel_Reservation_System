@@ -19,6 +19,7 @@ import { apiRequest } from '../services/apiClient.js';
 import { getRoomImage } from '../data/media.js';
 import { SmartImage } from './SmartImage.jsx';
 import { buildShareableTripSummary, downloadCalendarIcs } from '../utils/tripExport.js';
+import { RaceConditionArena } from './RaceConditionArena.jsx';
 
 function calculateNights(checkIn, checkOut) {
   if (!checkIn || !checkOut || checkOut <= checkIn) return 0;
@@ -47,6 +48,7 @@ export function RoomBookingWizardDrawer({
   const [submitting, setSubmitting] = useState(false);
   const [conflictMessage, setConflictMessage] = useState('');
   const [confirmation, setConfirmation] = useState(null);
+  const [showArena, setShowArena] = useState(false);
 
   useEffect(() => {
     if (!room) return;
@@ -58,6 +60,7 @@ export function RoomBookingWizardDrawer({
     setSpecialRequests(initialRequests || '');
     setConflictMessage('');
     setConfirmation(null);
+    setShowArena(false);
   }, [room, initialCheckIn, initialCheckOut, initialGuests, initialRequests, user]);
 
   const nights = useMemo(() => calculateNights(checkInDate, checkOutDate), [checkInDate, checkOutDate]);
@@ -272,6 +275,25 @@ export function RoomBookingWizardDrawer({
               </div>
             </div>
 
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <button
+                type="button"
+                className="btn btn-sky btn-sm"
+                style={{ alignSelf: 'flex-start' }}
+                onClick={() => setShowArena((prev) => !prev)}
+              >
+                <Lock size={14} />
+                <span>{showArena ? 'Hide Race Condition Arena' : 'Open Concurrency & Double-Booking Simulator'}</span>
+              </button>
+              {showArena && (
+                <RaceConditionArena
+                  lockedHotelId={room.hotelId}
+                  lockedRoomId={room.roomId}
+                  compact
+                />
+              )}
+            </div>
+
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
               <button type="button" className="btn btn-secondary" onClick={onClose}>
                 Cancel
@@ -437,6 +459,12 @@ export function RoomBookingWizardDrawer({
               <div className="breakdown-row">
                 <span>Dates</span>
                 <strong>{confirmation.reservation.checkInDate} → {confirmation.reservation.checkOutDate}</strong>
+              </div>
+              <div className="breakdown-row">
+                <span>Express Check-In Pass</span>
+                <strong className="mono" style={{ color: '#0f766e' }}>
+                  {confirmation.reservation.expressCheckIn?.code || `AST-${String(confirmation.reservation.reservationId).slice(-6)}`} • {confirmation.reservation.expressCheckIn?.roomReadiness || 'READY'}
+                </strong>
               </div>
               <div className="breakdown-total">
                 <span>Total Confirmed</span>

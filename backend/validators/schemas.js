@@ -119,3 +119,27 @@ export const updateReservationDatesSchema = z.object({
 export const updateHotelPricingSchema = z.object({
   occupancyPricingEnabled: z.boolean()
 });
+
+export const conciergeRecommendSchema = z.object({
+  query: z.string().trim().min(2).max(300),
+  checkIn: isoDateString.optional(),
+  checkOut: isoDateString.optional(),
+  guests: optionalNumericQuery(z.coerce.number().int().min(1).max(12))
+});
+
+export const stressTestReservationSchema = z.object({
+  hotelId: z.string().trim().min(3).max(40).optional(),
+  roomId: z.string().trim().min(2).max(30),
+  checkIn: isoDateString.optional(),
+  checkOut: isoDateString.optional(),
+  checkInDate: isoDateString.optional(),
+  checkOutDate: isoDateString.optional(),
+  concurrency: z.coerce.number().int().min(2).max(15).default(10)
+});
+
+export const ARRIVAL_WINDOWS = ['12:00 - 14:00', '14:00 - 16:00', '16:00 - 18:00', '18:00 - 21:00', '21:00+'];
+
+export const expressCheckInSchema = z.object({
+  arrivalWindow: z.enum(ARRIVAL_WINDOWS).optional(),
+  idVerified: z.boolean().optional()
+});

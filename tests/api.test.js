@@ -366,4 +366,153 @@ describe('AetherStay Cloud Zone Catalog, Real OTP & Retention API Suite', () => 
     assert.equal(statuses[2].status, 429);
     assert.equal(statuses[2].hasRetryAfter, true);
   });
+
+  it('recommends stays via AI Concierge NLP scoring', async () => {
+    const checkIn = addDaysIso(todayIsoUtc(), 14);
+    const checkOut = addDaysIso(todayIsoUtc(), 16);
+    const res = await apiCall(app, '/api/concierge/recommend', {
+      method: 'POST',
+      body: {
+        query: 'Quiet coastal stay in Chennai ECR under ₹6000',
+        checkIn,
+        checkOut,
+        guests: 2
+      }
+    });
+    assert.equal(res.status, 200);
+    assert.ok(Array.isArray(res.body.recommendations));
+    assert.ok(res.body.recommendations.length >= 1 && res.body.recommendations.length <= 5);
+    const top = res.body.recommendations[0];
+    assert.ok(typeof top.matchScore === 'number' && top.matchScore <= 100);
+    assert.ok(Array.isArray(top.matchReasons) && top.matchReasons.length >= 1);
+    assert.ok(typeof top.dynamicNightlyRate === 'number');
+    assert.ok(top.savingsOrSurgeLabel);
+    assert.equal(top.city, 'Chennai');
+  });
+
+  it('auto-promotes #1 waitlist entry to promoted with 15m hold on cancel and supports 1-click claim', async () => {
+    const ownerToken = await registerVerifiedUser(app, store, {
+      email: 'owner.cancel@example.com',
+      fullName: 'Owner Cancel',
+      role: 'guest'
+    });
+    const waiterOneToken = await registerVerifiedUser(app, store, {
+      email: 'waiter.one@example.com',
+      fullName: 'Waiter One',
+      role: 'guest'
+    });
+    const waiterTwoToken = await registerVerifiedUser(app, store, {
+      email: 'waiter.two@example.com',
+      fullName: 'Waiter Two',
+      role: 'guest'
+    });
+
+    const checkInDate = addDaysIso(todayIsoUtc(), 30);
+    const checkOutDate = addDaysIso(todayIsoUtc(), 32);
+
+    const book = await apiCall(app, '/api/reservations', {
+      method: 'POST',
+      token: ownerToken,
+      body: { hotelId: 'HTL-CHN-01', roomId: 'RM-101', checkInDate, checkOutDate, guestsCount: 2 }
+    });
+    assert.equal(book.status, 201);
+
+    const w1 = await apiCall(app, '/api/waitlist', {
+      method: 'POST',
+      token: waiterOneToken,
+      body: { hotelId: 'HTL-CHN-01', roomId: 'RM-101', roomType: 'Standard', checkInDate, checkOutDate }
+    });
+    assert.equal(w1.status, 201);
+
+    await new Promise((r) => setTimeout(r, 15));
+
+    const w2 = await apiCall(app, '/api/waitlist', {
+      method: 'POST',
+      token: waiterTwoToken,
+      body: { hotelId: 'HTL-CHN-01', roomId: 'RM-101', roomType: 'Standard', checkInDate, checkOutDate }
+    });
+    assert.equal(w2.status, 201);
+
+    const cancelled = await apiCall(app, `/api/reservations/${book.body.reservation.reservationId}/cancel`, {
+      method: 'PATCH',
+      token: ownerToken
+    });
+    assert.equal(cancelled.status, 200);
+    assert.equal(cancelled.body.notifiedWaitlist.length, 1);
+    assert.equal(cancelled.body.notifiedWaitlist[0].waitlistId, w1.body.entry.waitlistId);
+    assert.equal(cancelled.body.notifiedWaitlist[0].status, 'promoted');
+    assert.ok(cancelled.body.notifiedWaitlist[0].holdExpiresAt);
+    assert.equal(cancelled.body.notifiedWaitlist[0].notificationPayload.emailDelivery.delivered, true);
+
+    const listW2 = await apiCall(app, '/api/waitlist', { token: waiterTwoToken });
+    assert.equal(listW2.body.waitlist[0].status, 'Waiting');
+
+    const claimed = await apiCall(app, `/api/waitlist/${w1.body.entry.waitlistId}/claim`, {
+      method: 'POST',
+      token: waiterOneToken
+    });
+    assert.equal(claimed.status, 201);
+    assert.equal(claimed.body.waitlistEntry.status, 'Fulfilled');
+    assert.ok(claimed.body.reservation.expressCheckIn.code.startsWith('AST-'));
+  });
+
+  it('executes 10-thread concurrency stress test cleanly and supports Express Pass verification', async () => {
+    const guestToken = await registerVerifiedUser(app, store, {
+      email: 'arena.guest@example.com',
+      fullName: 'Arena Guest',
+      role: 'guest'
+    });
+    const staffToken = await registerVerifiedUser(app, store, {
+      email: 'desk.staff@example.com',
+      fullName: 'Desk Staff',
+      role: 'staff'
+    });
+
+    const checkIn = addDaysIso(todayIsoUtc(), 45);
+    const checkOut = addDaysIso(todayIsoUtc(), 47);
+
+    const arena = await apiCall(app, '/api/reservations/stress-test', {
+      method: 'POST',
+      token: guestToken,
+      body: { hotelId: 'HTL-CHN-01', roomId: 'RM-204', checkIn, checkOut, concurrency: 10 }
+    });
+    assert.equal(arena.status, 200);
+    assert.equal(arena.body.confirmedCount, 1);
+    assert.equal(arena.body.blockedCount, 9);
+    assert.equal(arena.body.threads.length, 10);
+    assert.equal(arena.body.cleanedUp, true);
+
+    const roomsAfter = await apiCall(
+      app,
+      `/api/rooms?hotelId=HTL-CHN-01&checkIn=${checkIn}&checkOut=${checkOut}`,
+      { token: guestToken }
+    );
+    const rm204 = roomsAfter.body.rooms.find((r) => r.roomId === 'RM-204');
+    assert.equal(rm204.isAvailableForDates, true);
+
+    const realBook = await apiCall(app, '/api/reservations', {
+      method: 'POST',
+      token: guestToken,
+      body: { hotelId: 'HTL-CHN-01', roomId: 'RM-204', checkInDate: checkIn, checkOutDate: checkOut, guestsCount: 2 }
+    });
+    assert.equal(realBook.status, 201);
+    const resId = realBook.body.reservation.reservationId;
+    assert.match(realBook.body.reservation.expressCheckIn.code, /^AST-[A-Z0-9]{6}$/);
+
+    const updExpress = await apiCall(app, `/api/reservations/${resId}/express-checkin`, {
+      method: 'PATCH',
+      token: guestToken,
+      body: { arrivalWindow: '18:00 - 21:00', idVerified: true }
+    });
+    assert.equal(updExpress.status, 200);
+    assert.equal(updExpress.body.expressCheckIn.arrivalWindow, '18:00 - 21:00');
+
+    const verifiedPass = await apiCall(app, `/api/reservations/${resId}/verify-express-pass`, {
+      method: 'PATCH',
+      token: staffToken
+    });
+    assert.equal(verifiedPass.status, 200);
+    assert.equal(verifiedPass.body.reservation.bookingStatus, 'CheckedIn');
+    assert.ok(verifiedPass.body.expressCheckIn.passVerifiedAt);
+  });
 });

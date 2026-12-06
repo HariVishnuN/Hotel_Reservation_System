@@ -14,7 +14,8 @@ import { datesOverlap } from '../utils/dates.js';
 import { withRoomLock } from '../utils/lockManager.js';
 import { AppError } from '../utils/errors.js';
 import { dispatchWaitlistWebhook } from '../services/waitlistNotifier.js';
-import { dispatchOtpEmail } from '../services/otpMailer.js';
+import { dispatchOtpEmail, dispatchWaitlistPromotionEmail } from '../services/otpMailer.js';
+import { buildExpressCheckIn } from '../utils/expressPass.js';
 
 const DATA_DIR = path.resolve(process.cwd(), '.local-data');
 const STORE_PATH = path.join(DATA_DIR, 'store.json');
@@ -281,8 +282,11 @@ export class LocalEmulatorStore {
     return found ? clone(found) : null;
   }
 
-  async createReservationAtomic(payload) {
-    return withRoomLock(`${payload.hotelId}:${payload.roomId}`, async () => {
+  async createReservationAtomic(payload, options = {}) {
+    return withRoomLock(`${payload.hotelId}:${payload.roomId}`, async (lockWaitMs) => {
+      if (typeof options.onLockAcquired === 'function') {
+        options.onLockAcquired(lockWaitMs);
+      }
       const room = this.state.rooms.find(
         (r) => r.hotelId === payload.hotelId && r.roomId === payload.roomId
       );
@@ -326,11 +330,15 @@ export class LocalEmulatorStore {
       }
 
       const now = new Date().toISOString();
-      const record = {
+      const provisional = {
         ...payload,
         bookingStatus: 'Confirmed',
         createdAt: now,
         updatedAt: now
+      };
+      const record = {
+        ...provisional,
+        expressCheckIn: buildExpressCheckIn(provisional, room)
       };
       this.state.reservations.unshift(record);
 
@@ -428,6 +436,58 @@ export class LocalEmulatorStore {
       this.saveState();
       return { reservation: clone(target), notifiedWaitlist };
     });
+  }
+
+  async deleteSyntheticReservation(reservationId, restoreRoomStatus = 'Available') {
+    const existing = this.state.reservations.find((r) => r.reservationId === reservationId);
+    if (!existing) return false;
+    return withRoomLock(`${existing.hotelId}:${existing.roomId}`, async () => {
+      const idx = this.state.reservations.findIndex((r) => r.reservationId === reservationId);
+      if (idx === -1) return false;
+      this.state.reservations.splice(idx, 1);
+      const room = this.state.rooms.find((r) => r.hotelId === existing.hotelId && r.roomId === existing.roomId);
+      if (room) {
+        room.bookedRanges = (room.bookedRanges || []).filter((range) => range.reservationId !== reservationId);
+        const hasOtherActive = this.state.reservations.some(
+          (r) =>
+            r.hotelId === existing.hotelId &&
+            r.roomId === existing.roomId &&
+            (r.bookingStatus === 'Confirmed' || r.bookingStatus === 'CheckedIn')
+        );
+        if (!hasOtherActive && restoreRoomStatus) {
+          room.roomStatus = restoreRoomStatus;
+        }
+        room.updatedAt = new Date().toISOString();
+      }
+      this.saveState();
+      return true;
+    });
+  }
+
+  async updateExpressCheckIn(reservationId, updates) {
+    const target = this.state.reservations.find((r) => r.reservationId === reservationId);
+    if (!target) {
+      throw new AppError(404, `Reservation ${reservationId} not found`, 'RESERVATION_NOT_FOUND');
+    }
+    const room = this.state.rooms.find((r) => r.hotelId === target.hotelId && r.roomId === target.roomId);
+    const merged = buildExpressCheckIn(target, room, {
+      ...(target.expressCheckIn || {}),
+      ...updates
+    });
+    target.expressCheckIn = merged;
+    target.updatedAt = new Date().toISOString();
+    this.saveState();
+    return clone(target);
+  }
+
+  async markWaitlistFulfilled(waitlistId, reservationId) {
+    const entry = this.state.waitlist.find((w) => w.waitlistId === waitlistId);
+    if (!entry) return null;
+    entry.status = 'Fulfilled';
+    entry.fulfilledReservationId = reservationId;
+    entry.fulfilledAt = new Date().toISOString();
+    this.saveState();
+    return clone(entry);
   }
 
   async updateReservationDatesAtomic(reservationId, updates) {
@@ -540,27 +600,61 @@ export class LocalEmulatorStore {
     return clone(entry);
   }
 
-  async notifyMatchingWaitlist({ hotelId, roomId, roomType, checkInDate, checkOutDate, triggerAction }) {
-    const matches = this.state.waitlist.filter(
-      (w) =>
-        w.hotelId === hotelId &&
-        w.status === 'Waiting' &&
-        datesOverlap(w.checkInDate, w.checkOutDate, checkInDate, checkOutDate) &&
-        ((w.roomId && w.roomId === roomId) || (!w.roomId && (!w.roomType || w.roomType === roomType)))
-    );
+  async getWaitlistEntry(waitlistId) {
+    const found = this.state.waitlist.find((w) => w.waitlistId === waitlistId);
+    return found ? clone(found) : null;
+  }
 
-    const notified = [];
-    for (const entry of matches) {
-      const payload = await dispatchWaitlistWebhook(entry, { roomId, roomType, triggerAction });
-      entry.status = 'Notified';
-      entry.notifiedAt = payload.notifiedAt;
-      entry.notificationPayload = payload;
-      notified.push(clone(entry));
+  async notifyMatchingWaitlist({ hotelId, roomId, roomType, checkInDate, checkOutDate, triggerAction }) {
+    const matches = this.state.waitlist
+      .filter(
+        (w) =>
+          w.hotelId === hotelId &&
+          w.status === 'Waiting' &&
+          datesOverlap(w.checkInDate, w.checkOutDate, checkInDate, checkOutDate) &&
+          ((w.roomId && w.roomId === roomId) || (!w.roomId && (!w.roomType || w.roomType === roomType)))
+      )
+      .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+
+    if (matches.length === 0) {
+      return [];
     }
-    if (notified.length > 0) {
-      this.saveState();
-    }
-    return notified;
+
+    const entry = matches[0];
+    const promotedAt = new Date().toISOString();
+    const holdExpiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    const webhookPayload = await dispatchWaitlistWebhook(entry, {
+      roomId,
+      roomType,
+      triggerAction,
+      promotedAt,
+      holdExpiresAt
+    });
+    const emailDelivery = await dispatchWaitlistPromotionEmail({
+      email: entry.guestEmail,
+      fullName: entry.guestName,
+      waitlistId: entry.waitlistId,
+      hotelId,
+      roomId,
+      roomType,
+      checkInDate: entry.checkInDate,
+      checkOutDate: entry.checkOutDate,
+      holdExpiresAt
+    });
+
+    entry.status = 'promoted';
+    entry.roomId = entry.roomId || roomId;
+    entry.promotedAt = promotedAt;
+    entry.holdExpiresAt = holdExpiresAt;
+    entry.notifiedAt = promotedAt;
+    entry.notificationPayload = {
+      ...webhookPayload,
+      promotedRoomId: roomId,
+      emailDelivery
+    };
+
+    this.saveState();
+    return [clone(entry)];
   }
 
   async appendAuditLog(log) {

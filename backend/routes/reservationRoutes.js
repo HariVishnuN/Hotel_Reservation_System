@@ -7,7 +7,13 @@ import { createRateLimiter } from '../middleware/rateLimiter.js';
 import { calculateNights } from '../utils/dates.js';
 import { buildStayPriceBreakdown, computeDynamicPricing } from '../utils/pricing.js';
 import { calculateHotelOccupancy } from '../services/hotelAnalyticsService.js';
-import { createReservationSchema, updateReservationDatesSchema } from '../validators/schemas.js';
+import { buildExpressCheckIn } from '../utils/expressPass.js';
+import {
+  createReservationSchema,
+  expressCheckInSchema,
+  stressTestReservationSchema,
+  updateReservationDatesSchema
+} from '../validators/schemas.js';
 
 export const reservationRouter = Router();
 
@@ -38,19 +44,218 @@ reservationRouter.get('/', authenticate(), async (req, res, next) => {
       filters.guestEmail = req.user.email;
     }
 
-    const [reservations, hotels] = await Promise.all([
+    const [reservations, hotels, rooms] = await Promise.all([
       store.listReservations(filters),
-      store.listHotels()
+      store.listHotels(),
+      store.listRooms({})
     ]);
 
     const hotelMap = new Map(hotels.map((h) => [h.hotelId, h]));
-    const enriched = reservations.map((item) => ({
-      ...item,
-      hotelName: hotelMap.get(item.hotelId)?.name || item.hotelId,
-      hotelCity: hotelMap.get(item.hotelId)?.city || ''
-    }));
+    const roomMap = new Map(rooms.map((r) => [`${r.hotelId}:${r.roomId}`, r]));
+    const enriched = reservations.map((item) => {
+      const room = roomMap.get(`${item.hotelId}:${item.roomId}`) || null;
+      return {
+        ...item,
+        hotelName: hotelMap.get(item.hotelId)?.name || item.hotelId,
+        hotelCity: hotelMap.get(item.hotelId)?.city || '',
+        expressCheckIn: buildExpressCheckIn(item, room)
+      };
+    });
 
     return res.json({ reservations: enriched });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+reservationRouter.post('/stress-test', authenticate(), async (req, res, next) => {
+  try {
+    const parsed = stressTestReservationSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid stress-test payload.', details: parsed.error.flatten() });
+    }
+
+    const input = parsed.data;
+    const checkIn = input.checkIn || input.checkInDate;
+    const checkOut = input.checkOut || input.checkOutDate;
+    if (!checkIn || !checkOut) {
+      return res.status(400).json({ error: 'Both checkIn and checkOut dates are required.' });
+    }
+    const nights = calculateNights(checkIn, checkOut);
+    if (nights <= 0 || nights > 60) {
+      return res.status(400).json({ error: 'checkOut must be 1 to 60 nights after checkIn.' });
+    }
+
+    const store = getDataStore();
+    let room = null;
+    if (input.hotelId) {
+      room = await store.getRoom(input.hotelId, input.roomId.toUpperCase());
+    } else {
+      const allRooms = await store.listRooms({});
+      room = allRooms.find((r) => r.roomId.toUpperCase() === input.roomId.toUpperCase()) || null;
+    }
+
+    if (!room) {
+      return res.status(404).json({ error: `Room ${input.roomId} not found.` });
+    }
+
+    const [hotel, allRooms, existingReservations] = await Promise.all([
+      store.getHotel(room.hotelId),
+      store.listRooms({ hotelId: room.hotelId }),
+      store.listReservations({ hotelId: room.hotelId })
+    ]);
+
+    if (!hotel) {
+      return res.status(404).json({ error: `Hotel ${room.hotelId} not found.` });
+    }
+
+    const initialRoomStatus = room.roomStatus;
+    const occupancy = calculateHotelOccupancy({
+      rooms: allRooms,
+      reservations: existingReservations,
+      hotelId: room.hotelId,
+      checkIn,
+      checkOut
+    });
+    const baseRate = room.pricesPerNight ?? room.pricePerNight;
+    const pricing = computeDynamicPricing({
+      basePricePerNight: baseRate,
+      occupancyRate: occupancy.occupancyRate,
+      enabled: config.enableDynamicPricing && hotel.occupancyPricingEnabled
+    });
+    const breakdown = buildStayPriceBreakdown({
+      basePricePerNight: baseRate,
+      effectivePricePerNight: pricing.effectivePricePerNight,
+      dynamicPricingFactor: pricing.factor,
+      dynamicPricingLabel: pricing.label,
+      nights,
+      taxRate: hotel.taxRate
+    });
+
+    const isUuidUser = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(req.user.id || ''));
+    const safeUserId = config.resolvedMode === 'cloud' ? (isUuidUser ? req.user.id : null) : req.user.id;
+    const concurrency = Math.min(15, Math.max(2, Number(input.concurrency || 10)));
+    const suiteStart = performance.now();
+
+    const threadPromises = Array.from({ length: concurrency }, async (_, index) => {
+      const threadNumber = index + 1;
+      const syntheticGuestId = `stress-bot-${threadNumber}`;
+      const reservationId = `RES-STRESS-${crypto.randomBytes(3).toString('hex').toUpperCase()}-${threadNumber}`;
+      const startedAt = performance.now();
+      let lockWaitMs = 0;
+      try {
+        const created = await store.createReservationAtomic(
+          {
+            reservationId,
+            hotelId: room.hotelId,
+            roomId: room.roomId,
+            roomType: room.roomType,
+            userId: config.resolvedMode === 'cloud' ? safeUserId : syntheticGuestId,
+            guestName: `Concurrency Bot ${threadNumber}`,
+            guestEmail: `${syntheticGuestId}@arena.aetherstay.cloud`,
+            guestsCount: Math.min(2, room.roomCapacity || 1),
+            checkInDate: checkIn,
+            checkOutDate: checkOut,
+            nights: breakdown.nights,
+            basePricePerNight: breakdown.basePricePerNight,
+            effectivePricePerNight: breakdown.effectivePricePerNight,
+            dynamicPricingFactor: breakdown.dynamicPricingFactor,
+            dynamicPricingLabel: breakdown.dynamicPricingLabel,
+            roomSubtotal: breakdown.roomSubtotal,
+            taxesAndFees: breakdown.taxesAndFees,
+            totalAmount: breakdown.totalAmount,
+            specialRequests: `STRESS_ARENA:${syntheticGuestId}`
+          },
+          {
+            onLockAcquired(ms) {
+              lockWaitMs = ms;
+            }
+          }
+        );
+        return {
+          threadId: threadNumber,
+          syntheticGuestId,
+          statusCode: 201,
+          outcome: 'CONFIRMED',
+          code: 'RESERVATION_CONFIRMED',
+          message: 'Acquired mutex lock first and committed reservation.',
+          lockWaitMs,
+          totalLatencyMs: Number((performance.now() - startedAt).toFixed(2)),
+          reservationId: created.reservationId
+        };
+      } catch (err) {
+        return {
+          threadId: threadNumber,
+          syntheticGuestId,
+          statusCode: err.statusCode || 500,
+          outcome: err.statusCode === 409 ? 'CONFLICT' : 'FAILED',
+          code: err.code || 'CONCURRENCY_BLOCKED',
+          message: err.message,
+          lockWaitMs,
+          totalLatencyMs: Number((performance.now() - startedAt).toFixed(2)),
+          reservationId: null
+        };
+      }
+    });
+
+    const settled = await Promise.allSettled(threadPromises);
+    const threads = settled.map((item, idx) =>
+      item.status === 'fulfilled'
+        ? item.value
+        : {
+            threadId: idx + 1,
+            syntheticGuestId: `stress-bot-${idx + 1}`,
+            statusCode: 500,
+            outcome: 'FAILED',
+            code: 'UNEXPECTED_ERROR',
+            message: item.reason?.message || 'Unknown error',
+            lockWaitMs: 0,
+            totalLatencyMs: 0,
+            reservationId: null
+          }
+    );
+
+    const createdIds = threads.filter((t) => t.statusCode === 201 && t.reservationId).map((t) => t.reservationId);
+    for (const tempId of createdIds) {
+      await store.deleteSyntheticReservation(tempId, initialRoomStatus);
+    }
+
+    const totalDurationMs = Number((performance.now() - suiteStart).toFixed(2));
+    const confirmedCount = threads.filter((t) => t.statusCode === 201).length;
+    const blockedCount = threads.filter((t) => t.statusCode === 409).length;
+
+    await store.appendAuditLog({
+      actorId: req.user.id,
+      actorEmail: req.user.email,
+      actorRole: req.user.role,
+      action: 'CONCURRENCY_STRESS_TEST',
+      entityType: 'room',
+      entityId: room.roomId,
+      hotelId: room.hotelId,
+      metadata: {
+        concurrency,
+        confirmedCount,
+        blockedCount,
+        totalDurationMs,
+        cleanedUpCount: createdIds.length
+      },
+      ipAddress: req.ip
+    });
+
+    return res.json({
+      hotelId: room.hotelId,
+      hotelName: hotel.name,
+      roomId: room.roomId,
+      roomType: room.roomType,
+      checkIn,
+      checkOut,
+      concurrency,
+      confirmedCount,
+      blockedCount,
+      totalDurationMs,
+      cleanedUp: true,
+      threads
+    });
   } catch (err) {
     return next(err);
   }
@@ -156,7 +361,8 @@ reservationRouter.post('/', authenticate(), bookingLimiter, async (req, res, nex
       reservation: {
         ...created,
         hotelName: hotel.name,
-        hotelCity: hotel.city
+        hotelCity: hotel.city,
+        expressCheckIn: buildExpressCheckIn(created, room)
       },
       itemizedBreakdown: breakdown
     });
@@ -258,7 +464,8 @@ reservationRouter.patch('/:reservationId/dates', authenticate(), async (req, res
       reservation: {
         ...updated,
         hotelName: hotel.name,
-        hotelCity: hotel.city
+        hotelCity: hotel.city,
+        expressCheckIn: buildExpressCheckIn(updated, room)
       },
       itemizedBreakdown: breakdown
     });
@@ -340,6 +547,85 @@ reservationRouter.patch('/:reservationId/check-out', authenticate(), requireRole
       ipAddress: req.ip
     });
     return res.json(result);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+reservationRouter.patch('/:reservationId/express-checkin', authenticate(), async (req, res, next) => {
+  try {
+    const parsed = expressCheckInSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid Express Check-In payload.', details: parsed.error.flatten() });
+    }
+    const store = getDataStore();
+    const existing = await store.getReservation(req.params.reservationId);
+    if (!existing) {
+      return res.status(404).json({ error: `Reservation ${req.params.reservationId} not found.` });
+    }
+    if (req.user.role === 'guest' && existing.userId !== req.user.id && existing.guestEmail !== req.user.email) {
+      return res.status(403).json({ error: 'You can only update Express Check-In for your own reservations.' });
+    }
+
+    const updated = await store.updateExpressCheckIn(req.params.reservationId, parsed.data);
+    await store.appendAuditLog({
+      actorId: req.user.id,
+      actorEmail: req.user.email,
+      actorRole: req.user.role,
+      action: 'EXPRESS_CHECKIN_UPDATED',
+      entityType: 'reservation',
+      entityId: updated.reservationId,
+      hotelId: updated.hotelId,
+      metadata: updated.expressCheckIn,
+      ipAddress: req.ip
+    });
+    return res.json({ reservation: updated, expressCheckIn: updated.expressCheckIn });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+reservationRouter.patch('/:reservationId/verify-express-pass', authenticate(), requireRole('staff', 'admin'), async (req, res, next) => {
+  try {
+    const store = getDataStore();
+    const existing = await store.getReservation(req.params.reservationId);
+    if (!existing) {
+      return res.status(404).json({ error: `Reservation ${req.params.reservationId} not found.` });
+    }
+
+    let statusResult = { reservation: existing, notifiedWaitlist: [] };
+    if (existing.bookingStatus === 'Confirmed') {
+      statusResult = await store.updateReservationStatus(req.params.reservationId, 'CheckedIn');
+    }
+
+    const updated = await store.updateExpressCheckIn(req.params.reservationId, {
+      idVerified: true,
+      passVerifiedAt: new Date().toISOString(),
+      passVerifiedBy: req.user.email
+    });
+
+    await store.appendAuditLog({
+      actorId: req.user.id,
+      actorEmail: req.user.email,
+      actorRole: req.user.role,
+      action: 'EXPRESS_PASS_VERIFIED',
+      entityType: 'reservation',
+      entityId: updated.reservationId,
+      hotelId: updated.hotelId,
+      metadata: {
+        passCode: updated.expressCheckIn?.code,
+        roomId: updated.roomId,
+        bookingStatus: updated.bookingStatus
+      },
+      ipAddress: req.ip
+    });
+
+    return res.json({
+      message: `Express Pass ${updated.expressCheckIn?.code} verified.`,
+      reservation: updated,
+      expressCheckIn: updated.expressCheckIn,
+      notifiedWaitlist: statusResult.notifiedWaitlist || []
+    });
   } catch (err) {
     return next(err);
   }

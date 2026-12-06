@@ -1,8 +1,12 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
+import { config } from '../config/env.js';
 import { getDataStore } from '../store/index.js';
 import { authenticate } from '../middleware/auth.js';
-import { calculateNights } from '../utils/dates.js';
+import { calculateNights, datesOverlap } from '../utils/dates.js';
+import { buildStayPriceBreakdown, computeDynamicPricing } from '../utils/pricing.js';
+import { buildExpressCheckIn } from '../utils/expressPass.js';
+import { calculateHotelOccupancy } from '../services/hotelAnalyticsService.js';
 import { waitlistCreateSchema } from '../validators/schemas.js';
 
 export const waitlistRouter = Router();
@@ -72,6 +76,127 @@ waitlistRouter.post('/', authenticate(), async (req, res, next) => {
     });
 
     return res.status(201).json({ entry });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+waitlistRouter.post('/:waitlistId/claim', authenticate(), async (req, res, next) => {
+  try {
+    const store = getDataStore();
+    const entry = await store.getWaitlistEntry(req.params.waitlistId);
+    if (!entry) {
+      return res.status(404).json({ error: `Waitlist entry ${req.params.waitlistId} not found.` });
+    }
+    if (req.user.role === 'guest' && entry.userId !== req.user.id && entry.guestEmail !== req.user.email) {
+      return res.status(403).json({ error: 'You can only claim your own waitlist promotion.' });
+    }
+    if (entry.status !== 'promoted' && entry.status !== 'Notified') {
+      return res.status(409).json({
+        error: `Waitlist entry is ${entry.status} and cannot be claimed.`
+      });
+    }
+    if (entry.holdExpiresAt && Date.now() > Date.parse(entry.holdExpiresAt)) {
+      return res.status(410).json({ error: 'Priority 15-minute waitlist hold has expired.', code: 'HOLD_EXPIRED' });
+    }
+
+    const [hotel, allRooms, existingReservations] = await Promise.all([
+      store.getHotel(entry.hotelId),
+      store.listRooms({ hotelId: entry.hotelId }),
+      store.listReservations({ hotelId: entry.hotelId })
+    ]);
+    if (!hotel) {
+      return res.status(404).json({ error: `Hotel ${entry.hotelId} not found.` });
+    }
+
+    const targetRoomId = entry.roomId || entry.notificationPayload?.promotedRoomId || null;
+    const room = targetRoomId
+      ? allRooms.find((r) => r.roomId === targetRoomId)
+      : allRooms.find((r) => {
+          if (entry.roomType && r.roomType !== entry.roomType) return false;
+          if (r.roomStatus === 'Maintenance') return false;
+          return !existingReservations.some(
+            (resv) =>
+              resv.roomId === r.roomId &&
+              (resv.bookingStatus === 'Confirmed' || resv.bookingStatus === 'CheckedIn') &&
+              datesOverlap(entry.checkInDate, entry.checkOutDate, resv.checkInDate, resv.checkOutDate)
+          );
+        });
+
+    if (!room) {
+      return res.status(409).json({ error: 'No matching room is currently free for the promoted dates.' });
+    }
+
+    const nights = Math.max(1, calculateNights(entry.checkInDate, entry.checkOutDate));
+    const occupancy = calculateHotelOccupancy({
+      rooms: allRooms,
+      reservations: existingReservations,
+      hotelId: entry.hotelId,
+      checkIn: entry.checkInDate,
+      checkOut: entry.checkOutDate
+    });
+    const baseRate = room.pricesPerNight ?? room.pricePerNight;
+    const pricing = computeDynamicPricing({
+      basePricePerNight: baseRate,
+      occupancyRate: occupancy.occupancyRate,
+      enabled: config.enableDynamicPricing && hotel.occupancyPricingEnabled
+    });
+    const breakdown = buildStayPriceBreakdown({
+      basePricePerNight: baseRate,
+      effectivePricePerNight: pricing.effectivePricePerNight,
+      dynamicPricingFactor: pricing.factor,
+      dynamicPricingLabel: pricing.label,
+      nights,
+      taxRate: hotel.taxRate
+    });
+
+    const reservationId = `RES-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const created = await store.createReservationAtomic({
+      reservationId,
+      hotelId: entry.hotelId,
+      roomId: room.roomId,
+      roomType: room.roomType,
+      userId: req.user.id,
+      guestName: entry.guestName || req.user.fullName,
+      guestEmail: req.user.email,
+      guestsCount: Math.min(2, room.roomCapacity || 1),
+      checkInDate: entry.checkInDate,
+      checkOutDate: entry.checkOutDate,
+      nights: breakdown.nights,
+      basePricePerNight: breakdown.basePricePerNight,
+      effectivePricePerNight: breakdown.effectivePricePerNight,
+      dynamicPricingFactor: breakdown.dynamicPricingFactor,
+      dynamicPricingLabel: breakdown.dynamicPricingLabel,
+      roomSubtotal: breakdown.roomSubtotal,
+      taxesAndFees: breakdown.taxesAndFees,
+      totalAmount: breakdown.totalAmount,
+      specialRequests: `Claimed from priority waitlist ${entry.waitlistId}`
+    });
+
+    const fulfilled = await store.markWaitlistFulfilled(entry.waitlistId, created.reservationId);
+    await store.appendAuditLog({
+      actorId: req.user.id,
+      actorEmail: req.user.email,
+      actorRole: req.user.role,
+      action: 'WAITLIST_CLAIMED',
+      entityType: 'waitlist',
+      entityId: entry.waitlistId,
+      hotelId: entry.hotelId,
+      metadata: { reservationId: created.reservationId, roomId: created.roomId },
+      ipAddress: req.ip
+    });
+
+    return res.status(201).json({
+      message: `Claimed promoted room ${created.roomId} with reservation ${created.reservationId}.`,
+      reservation: {
+        ...created,
+        hotelName: hotel.name,
+        hotelCity: hotel.city,
+        expressCheckIn: buildExpressCheckIn(created, room)
+      },
+      itemizedBreakdown: breakdown,
+      waitlistEntry: fulfilled
+    });
   } catch (err) {
     return next(err);
   }

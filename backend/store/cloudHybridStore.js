@@ -4,8 +4,9 @@ import { MongoClient } from 'mongodb';
 import { config } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
 import { withRoomLock } from '../utils/lockManager.js';
-import { dispatchOtpEmail } from '../services/otpMailer.js';
+import { dispatchOtpEmail, dispatchWaitlistPromotionEmail } from '../services/otpMailer.js';
 import { dispatchWaitlistWebhook } from '../services/waitlistNotifier.js';
+import { buildExpressCheckIn } from '../utils/expressPass.js';
 import { datesOverlap } from '../utils/dates.js';
 
 function mapHotelFromDb(row) {
@@ -48,24 +49,31 @@ function mapReservationFromDb(row) {
     totalAmount: Number(row.total_amount),
     bookingStatus: row.booking_status,
     specialRequests: row.special_requests || '',
+    expressCheckIn: row.express_check_in || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };
 }
 
 function mapWaitlistFromDb(row) {
+  const payload = row.notification_payload || null;
+  const promotedStatus = payload?.promotionStatus === 'promoted' && row.status === 'Notified'
+    ? 'promoted'
+    : row.status;
   return {
     waitlistId: row.waitlist_id,
     hotelId: row.hotel_id,
-    roomId: row.room_id,
+    roomId: row.room_id || payload?.promotedRoomId || null,
     roomType: row.room_type,
     userId: row.user_id,
     guestName: row.guest_name,
     guestEmail: row.guest_email,
     checkInDate: row.check_in_date,
     checkOutDate: row.check_out_date,
-    status: row.status,
-    notificationPayload: row.notification_payload,
+    status: promotedStatus,
+    notificationPayload: payload,
+    promotedAt: row.promoted_at || payload?.promotedAt || null,
+    holdExpiresAt: row.hold_expires_at || payload?.holdExpiresAt || null,
     notifiedAt: row.notified_at,
     createdAt: row.created_at
   };
@@ -85,6 +93,7 @@ export class CloudHybridStore {
     });
     this.mongoConnectPromise = null;
     this.pendingOtps = new Map();
+    this.expressPassOverrides = new Map();
   }
 
   async getRoomsCollection() {
@@ -286,7 +295,14 @@ export class CloudHybridStore {
 
     const { data, error } = await query;
     if (error) throw new AppError(500, error.message, 'SUPABASE_ERROR');
-    return (data || []).map(mapReservationFromDb);
+    return (data || []).map((row) => {
+      const mapped = mapReservationFromDb(row);
+      const cached = this.expressPassOverrides.get(mapped.reservationId);
+      if (cached) {
+        mapped.expressCheckIn = { ...(mapped.expressCheckIn || {}), ...cached };
+      }
+      return mapped;
+    });
   }
 
   async getReservation(reservationId) {
@@ -296,11 +312,20 @@ export class CloudHybridStore {
       .eq('reservation_id', reservationId)
       .maybeSingle();
     if (error) throw new AppError(500, error.message, 'SUPABASE_ERROR');
-    return data ? mapReservationFromDb(data) : null;
+    if (!data) return null;
+    const mapped = mapReservationFromDb(data);
+    const cached = this.expressPassOverrides.get(mapped.reservationId);
+    if (cached) {
+      mapped.expressCheckIn = { ...(mapped.expressCheckIn || {}), ...cached };
+    }
+    return mapped;
   }
 
-  async createReservationAtomic(payload) {
-    return withRoomLock(`${payload.hotelId}:${payload.roomId}`, async () => {
+  async createReservationAtomic(payload, options = {}) {
+    return withRoomLock(`${payload.hotelId}:${payload.roomId}`, async (lockWaitMs) => {
+      if (typeof options.onLockAcquired === 'function') {
+        options.onLockAcquired(lockWaitMs);
+      }
       const room = await this.getRoom(payload.hotelId, payload.roomId);
       if (!room) throw new AppError(404, `Room ${payload.roomId} not found at ${payload.hotelId}`, 'ROOM_NOT_FOUND');
       if (room.roomStatus === 'Maintenance') {
@@ -448,6 +473,70 @@ export class CloudHybridStore {
     });
   }
 
+  async deleteSyntheticReservation(reservationId, restoreRoomStatus = 'Available') {
+    const existing = await this.getReservation(reservationId);
+    if (!existing) return false;
+    return withRoomLock(`${existing.hotelId}:${existing.roomId}`, async () => {
+      await this.supabaseAdmin.from('reservations').delete().eq('reservation_id', reservationId);
+      const room = await this.getRoom(existing.hotelId, existing.roomId);
+      if (room) {
+        const filteredRanges = (room.bookedRanges || []).filter((range) => range.reservationId !== reservationId);
+        const { data: others } = await this.supabaseAdmin
+          .from('reservations')
+          .select('reservation_id')
+          .eq('hotel_id', existing.hotelId)
+          .eq('room_id', existing.roomId)
+          .in('booking_status', ['Confirmed', 'CheckedIn'])
+          .limit(1);
+        const nextStatus = (!others || others.length === 0) && restoreRoomStatus ? restoreRoomStatus : room.roomStatus;
+        await this.updateRoom(existing.hotelId, existing.roomId, {
+          roomStatus: nextStatus,
+          bookedRanges: filteredRanges
+        }).catch(() => {});
+      }
+      return true;
+    });
+  }
+
+  async updateExpressCheckIn(reservationId, updates) {
+    const existing = await this.getReservation(reservationId);
+    if (!existing) throw new AppError(404, `Reservation ${reservationId} not found`, 'RESERVATION_NOT_FOUND');
+    const room = await this.getRoom(existing.hotelId, existing.roomId);
+    const prev = this.expressPassOverrides.get(reservationId) || existing.expressCheckIn || {};
+    const merged = buildExpressCheckIn(existing, room, { ...prev, ...updates });
+    this.expressPassOverrides.set(reservationId, merged);
+    await this.supabaseAdmin
+      .from('reservations')
+      .update({ express_check_in: merged, updated_at: new Date().toISOString() })
+      .eq('reservation_id', reservationId)
+      .then(() => {}, () => {});
+    return { ...existing, expressCheckIn: merged };
+  }
+
+  async getWaitlistEntry(waitlistId) {
+    const { data, error } = await this.supabaseAdmin
+      .from('waitlist_entries')
+      .select('*')
+      .eq('waitlist_id', waitlistId)
+      .maybeSingle();
+    if (error) throw new AppError(500, error.message, 'SUPABASE_ERROR');
+    return data ? mapWaitlistFromDb(data) : null;
+  }
+
+  async markWaitlistFulfilled(waitlistId, reservationId) {
+    const { data, error } = await this.supabaseAdmin
+      .from('waitlist_entries')
+      .update({
+        status: 'Fulfilled',
+        notification_payload: { fulfilledReservationId: reservationId, fulfilledAt: new Date().toISOString() }
+      })
+      .eq('waitlist_id', waitlistId)
+      .select('*')
+      .maybeSingle();
+    if (error) throw new AppError(500, error.message, 'SUPABASE_ERROR');
+    return data ? mapWaitlistFromDb(data) : null;
+  }
+
   async updateReservationDatesAtomic(reservationId, updates) {
     const existing = await this.getReservation(reservationId);
     if (!existing) throw new AppError(404, `Reservation ${reservationId} not found`, 'RESERVATION_NOT_FOUND');
@@ -546,7 +635,8 @@ export class CloudHybridStore {
       .from('waitlist_entries')
       .select('*')
       .eq('hotel_id', hotelId)
-      .eq('status', 'Waiting');
+      .eq('status', 'Waiting')
+      .order('created_at', { ascending: true });
 
     const matches = (candidates || [])
       .map(mapWaitlistFromDb)
@@ -556,22 +646,74 @@ export class CloudHybridStore {
           ((w.roomId && w.roomId === roomId) || (!w.roomId && (!w.roomType || w.roomType === roomType)))
       );
 
-    const notified = [];
-    for (const entry of matches) {
-      const payload = await dispatchWaitlistWebhook(entry, { roomId, roomType, triggerAction });
-      const { data: updated } = await this.supabaseAdmin
+    if (matches.length === 0) {
+      return [];
+    }
+
+    const entry = matches[0];
+    const promotedAt = new Date().toISOString();
+    const holdExpiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    const webhookPayload = await dispatchWaitlistWebhook(entry, {
+      roomId,
+      roomType,
+      triggerAction,
+      promotedAt,
+      holdExpiresAt
+    });
+    const emailDelivery = await dispatchWaitlistPromotionEmail({
+      email: entry.guestEmail,
+      fullName: entry.guestName,
+      waitlistId: entry.waitlistId,
+      hotelId,
+      roomId,
+      roomType,
+      checkInDate: entry.checkInDate,
+      checkOutDate: entry.checkOutDate,
+      holdExpiresAt
+    });
+
+    const fullPayload = {
+      ...webhookPayload,
+      promotedRoomId: roomId,
+      promotionStatus: 'promoted',
+      promotedAt,
+      holdExpiresAt,
+      emailDelivery
+    };
+
+    let updated = null;
+    const primaryAttempt = await this.supabaseAdmin
+      .from('waitlist_entries')
+      .update({
+        status: 'promoted',
+        room_id: entry.roomId || roomId,
+        promoted_at: promotedAt,
+        hold_expires_at: holdExpiresAt,
+        notified_at: promotedAt,
+        notification_payload: fullPayload
+      })
+      .eq('waitlist_id', entry.waitlistId)
+      .select('*')
+      .single();
+
+    if (!primaryAttempt.error && primaryAttempt.data) {
+      updated = primaryAttempt.data;
+    } else {
+      const fallbackAttempt = await this.supabaseAdmin
         .from('waitlist_entries')
         .update({
           status: 'Notified',
-          notified_at: payload.notifiedAt,
-          notification_payload: payload
+          room_id: entry.roomId || roomId,
+          notified_at: promotedAt,
+          notification_payload: fullPayload
         })
         .eq('waitlist_id', entry.waitlistId)
         .select('*')
         .single();
-      if (updated) notified.push(mapWaitlistFromDb(updated));
+      updated = fallbackAttempt.data;
     }
-    return notified;
+
+    return updated ? [mapWaitlistFromDb(updated)] : [];
   }
 
   async appendAuditLog(log) {

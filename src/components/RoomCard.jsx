@@ -33,14 +33,15 @@ export function RoomCard({
 
   return (
     <article
-      className="card room-card stagger-card"
-      style={{ '--stagger-idx': Math.min(index, 12) }}
+      className="card glass-panel luxury-card-hover room-card stagger-reveal"
+      style={{ '--stagger-index': Math.min(index, 12) }}
     >
-      <div className="room-photo-wrap">
+      <div className="room-photo-wrap aspect-16-10">
         <SmartImage
           src={getRoomImage(room)}
           alt={`${room.title} - ${room.roomType}`}
           fallbackTitle={room.title}
+          className="ken-burns-img"
         />
         <div className="media-overlay-badge">
           <span className="room-id-tag">

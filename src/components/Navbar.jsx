@@ -27,8 +27,9 @@ export function Navbar({ waitlistNotifiedCount }) {
     : 'Checking cloud health...';
 
   return (
-    <header className="navbar">
-      <div className="container navbar-inner">
+    <div className="floating-navbar-shell">
+      <header className="navbar floating-navbar">
+        <div className="container navbar-inner">
         <button type="button" className="brand" onClick={() => navigate('/dashboard')}>
           <div className="brand-mark">
             <Building2 size={21} />
@@ -140,8 +141,9 @@ export function Navbar({ waitlistNotifiedCount }) {
               </button>
             </div>
           )}
+          </div>
         </div>
-      </div>
-    </header>
+      </header>
+    </div>
   );
 }

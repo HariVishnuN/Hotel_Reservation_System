@@ -1,19 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Award,
   Bell,
   BellRing,
   Calendar,
   CalendarCheck2,
-  CalendarPlus,
   CheckCircle2,
-  Download,
+  Clock,
   Edit3,
   Heart,
-  Printer,
+  Mail,
   QrCode,
   RotateCcw,
-  Share2,
+  Sparkles,
   Trash2,
   X,
   XCircle
@@ -25,10 +24,18 @@ import { apiRequest } from '../services/apiClient.js';
 import { Breadcrumbs } from '../components/Breadcrumbs.jsx';
 import { TableSkeletonRows } from '../components/Skeletons.jsx';
 import { AnimatedNumber } from '../components/AnimatedNumber.jsx';
-import { buildShareableTripSummary, downloadCalendarIcs } from '../utils/tripExport.js';
+import { ExpressPassModal } from '../components/ExpressPassModal.jsx';
 
 function badgeClass(status) {
   return `status-badge status-${String(status || '').toLowerCase().replace(/\s+/g, '')}`;
+}
+
+function formatHoldRemaining(holdExpiresAt, nowMs) {
+  if (!holdExpiresAt) return '15:00';
+  const diffSec = Math.max(0, Math.floor((Date.parse(holdExpiresAt) - nowMs) / 1000));
+  const mins = Math.floor(diffSec / 60);
+  const secs = diffSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
 export function BookingsPage({
@@ -49,6 +56,14 @@ export function BookingsPage({
   const [modifyTarget, setModifyTarget] = useState(null);
   const [newCheckIn, setNewCheckIn] = useState('');
   const [newCheckOut, setNewCheckOut] = useState('');
+  const [nowMs, setNowMs] = useState(Date.now());
+
+  useEffect(() => {
+    const hasPromoted = (waitlist || []).some((w) => w.status === 'promoted' && w.holdExpiresAt);
+    if (!hasPromoted) return undefined;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [waitlist]);
 
   const handleCancelReservation = async (reservationId) => {
     setBusyId(reservationId);
@@ -155,6 +170,21 @@ export function BookingsPage({
     }
   };
 
+  const handleClaimWaitlist = async (waitlistId) => {
+    setBusyId(waitlistId);
+    try {
+      const res = await apiRequest(`/api/waitlist/${waitlistId}/claim`, { method: 'POST' });
+      addToast(res.message || 'Promoted waitlist room claimed & confirmed!', {
+        title: 'Priority Hold Claimed'
+      });
+      onRefresh();
+    } catch (err) {
+      addToast(err.message, { type: 'error', title: 'Claim Failed' });
+    } finally {
+      setBusyId('');
+    }
+  };
+
   const handleRemoveSaved = async (hotelId, roomId) => {
     try {
       await apiRequest(`/api/saved-stays/${hotelId}/${roomId}`, { method: 'DELETE' });
@@ -235,11 +265,12 @@ export function BookingsPage({
               return (
                 <div
                   key={res.reservationId}
+                  className="luxury-card-hover"
                   style={{
                     border: '1px solid var(--border-light)',
-                    borderRadius: '16px',
+                    borderRadius: '18px',
                     padding: '18px 20px',
-                    background: 'var(--bg-alabaster)'
+                    background: 'rgba(255, 255, 255, 0.85)'
                   }}
                 >
                   <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '14px' }}>
@@ -247,6 +278,11 @@ export function BookingsPage({
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                         <span className="room-id-tag">{res.reservationId}</span>
                         <span className={badgeClass(res.bookingStatus)}>{res.bookingStatus}</span>
+                        {res.expressCheckIn?.code && !isCancelled && (
+                          <span className="match-score-pill">
+                            {res.expressCheckIn.code} • {res.expressCheckIn.roomReadiness || 'READY'}
+                          </span>
+                        )}
                         <span style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
                           {res.hotelName} • Room {res.roomId} ({res.roomType})
                         </span>
@@ -426,150 +462,101 @@ export function BookingsPage({
             </p>
           ) : (
             <div style={{ display: 'grid', gap: '10px' }}>
-              {waitlist.map((entry) => (
-                <div
-                  key={entry.waitlistId}
-                  style={{
-                    border: '1px solid var(--border-light)',
-                    borderRadius: '12px',
-                    padding: '12px 14px',
-                    background: entry.status === 'Notified' ? 'var(--bg-sky-soft)' : 'var(--bg-alabaster)',
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: '10px'
-                  }}
-                >
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <span className="room-id-tag">{entry.waitlistId}</span>
-                      <span className={badgeClass(entry.status)}>{entry.status}</span>
+              {waitlist.map((entry) => {
+                const isPromoted = entry.status === 'promoted';
+                const holdExpired = entry.holdExpiresAt ? Date.parse(entry.holdExpiresAt) <= nowMs : false;
+                return (
+                  <div
+                    key={entry.waitlistId}
+                    className={isPromoted ? 'shimmer-foil' : ''}
+                    style={{
+                      border: isPromoted ? '1px solid #5eead4' : '1px solid var(--border-light)',
+                      borderRadius: '14px',
+                      padding: '13px 15px',
+                      background: isPromoted
+                        ? 'linear-gradient(125deg, #e6f4f1 0%, #ffffff 100%)'
+                        : entry.status === 'Notified'
+                          ? 'var(--bg-sky-soft)'
+                          : 'var(--bg-alabaster)',
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '10px'
+                    }}
+                  >
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span className="room-id-tag">{entry.waitlistId}</span>
+                        <span className={badgeClass(entry.status)}>{entry.status}</span>
+                        {isPromoted && !holdExpired && (
+                          <span className="match-score-pill tabular-nums">
+                            <Sparkles size={11} />
+                            <span>Priority Hold Active (15m) • {formatHoldRemaining(entry.holdExpiresAt, nowMs)}</span>
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontWeight: 600, fontSize: '0.88rem', marginTop: '5px' }}>
+                        {entry.hotelId} • {entry.roomId || entry.roomType || 'Any Room'}
+                      </div>
+                      <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span className="mono">{entry.checkInDate} → {entry.checkOutDate}</span>
+                        {isPromoted && (
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: '#0f766e', fontWeight: 600 }}>
+                            <Mail size={12} />
+                            <span>Alert Email Dispatched</span>
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    <div style={{ fontWeight: 600, fontSize: '0.88rem', marginTop: '4px' }}>
-                      {entry.hotelId} • {entry.roomId || entry.roomType || 'Any Room'}
-                    </div>
-                    <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                      {entry.checkInDate} → {entry.checkOutDate}
-                    </div>
-                  </div>
 
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    {entry.status === 'Notified' && (
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        onClick={() => onBookFromWaitlist(entry)}
-                      >
-                        Book Now
-                      </button>
-                    )}
-                    {(entry.status === 'Waiting' || entry.status === 'Notified') && (
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        disabled={busyId === entry.waitlistId}
-                        onClick={() => handleCancelWaitlist(entry.waitlistId)}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    )}
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                      {(isPromoted || entry.status === 'Notified') && !holdExpired && (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={busyId === entry.waitlistId}
+                          onClick={() => handleClaimWaitlist(entry.waitlistId)}
+                        >
+                          <Clock size={13} />
+                          <span>{busyId === entry.waitlistId ? 'Claiming...' : 'Claim Promoted Room'}</span>
+                        </button>
+                      )}
+                      {entry.status === 'Notified' && (
+                        <button
+                          type="button"
+                          className="btn btn-sky btn-sm"
+                          onClick={() => onBookFromWaitlist(entry)}
+                        >
+                          Browse Room
+                        </button>
+                      )}
+                      {(entry.status === 'Waiting' || entry.status === 'Notified' || isPromoted) && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={busyId === entry.waitlistId}
+                          onClick={() => handleCancelWaitlist(entry.waitlistId)}
+                          aria-label="Cancel waitlist"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
       </div>
 
-      {passReservation && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pass-modal-title">
-          <div className="modal-panel">
-            <div className="modal-header">
-              <div>
-                <h2 id="pass-modal-title" style={{ fontSize: '1.22rem' }}>Digital Stay Confirmation Pass</h2>
-                <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
-                  Present at check-in, export to calendar, or share your itinerary.
-                </p>
-              </div>
-              <button type="button" className="icon-btn" onClick={() => setPassReservation(null)} aria-label="Close">
-                <X size={16} />
-              </button>
-            </div>
-
-            <div className="digital-pass-card">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
-                <div>
-                  <div style={{ fontSize: '0.73rem', fontWeight: 700, color: 'var(--accent-teal-hover)' }}>AETHERSTAY CLOUD PASS</div>
-                  <div style={{ fontFamily: 'var(--font-display)', fontSize: '1.2rem', fontWeight: 800 }}>
-                    {passReservation.reservationId}
-                  </div>
-                </div>
-                <div style={{ padding: '10px', background: '#ffffff', borderRadius: '12px', border: '1px solid var(--border-light)' }}>
-                  <QrCode size={42} color="#0d9488" />
-                </div>
-              </div>
-
-              <div className="breakdown-card" style={{ background: '#ffffff' }}>
-                <div className="breakdown-row">
-                  <span>Guest</span>
-                  <strong>{passReservation.guestName}</strong>
-                </div>
-                <div className="breakdown-row">
-                  <span>Property & Room</span>
-                  <strong>{passReservation.hotelName} • {passReservation.roomId} ({passReservation.roomType})</strong>
-                </div>
-                <div className="breakdown-row">
-                  <span>Check-In / Check-Out</span>
-                  <strong>{passReservation.checkInDate} → {passReservation.checkOutDate}</strong>
-                </div>
-                <div className="breakdown-row">
-                  <span>Rate ({passReservation.nights} nights × ${Number(passReservation.effectivePricePerNight).toFixed(2)})</span>
-                  <span>${Number(passReservation.roomSubtotal).toFixed(2)}</span>
-                </div>
-                <div className="breakdown-row">
-                  <span>Taxes & Service Fee</span>
-                  <span>${Number(passReservation.taxesAndFees).toFixed(2)}</span>
-                </div>
-                <div className="breakdown-total">
-                  <span>Total Amount</span>
-                  <span style={{ color: 'var(--accent-teal-hover)' }}>${Number(passReservation.totalAmount).toFixed(2)}</span>
-                </div>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: '8px', marginTop: '16px' }}>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => handleCopySummary(passReservation)}
-              >
-                <Share2 size={14} />
-                <span>Share</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-sky btn-sm"
-                onClick={() => {
-                  downloadCalendarIcs(passReservation);
-                  addToast('Calendar invite (.ics) downloaded.', { type: 'info' });
-                }}
-              >
-                <CalendarPlus size={14} />
-                <span>Calendar (.ics)</span>
-              </button>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.print()}>
-                <Printer size={14} />
-                <span>Print</span>
-              </button>
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => handleDownloadPass(passReservation)}>
-                <Download size={14} />
-                <span>Download Pass</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ExpressPassModal
+        reservation={passReservation}
+        onClose={() => setPassReservation(null)}
+        onUpdated={onRefresh}
+        onDownloadPass={handleDownloadPass}
+      />
 
       {modifyTarget && (
         <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="mod-dates-title">

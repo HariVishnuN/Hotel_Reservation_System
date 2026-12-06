@@ -20,6 +20,7 @@ import { Breadcrumbs } from '../components/Breadcrumbs.jsx';
 import { SmartImage } from '../components/SmartImage.jsx';
 import { KpiSkeletonGrid } from '../components/Skeletons.jsx';
 import { AnimatedNumber } from '../components/AnimatedNumber.jsx';
+import { ConciergeBar } from '../components/ConciergeBar.jsx';
 
 const ZONES = ['ALL', 'South Zone', 'Central & East', 'North Goa', 'Western Coast', 'Heritage & Hills'];
 const STAY_CATEGORIES = ['ALL', 'Hotel', 'Inn', 'Heritage Hotel'];
@@ -31,6 +32,7 @@ export function DashboardPage({
   savedStays,
   filters,
   onUpdateFilters,
+  onSelectRecommendation,
   loading
 }) {
   const { user, loyalty, isStaffOrAdmin } = useAuth();
@@ -123,7 +125,7 @@ export function DashboardPage({
     <div className="page-transition">
       <Breadcrumbs items={[{ label: 'Cloud Overview & Zone Hubs' }]} />
 
-      <div className="hero-banner">
+      <div className="hero-banner hero-editorial">
         <div>
           <div className="hero-eyebrow">
             <Sparkles size={13} />
@@ -147,7 +149,20 @@ export function DashboardPage({
         </div>
       </div>
 
-      <form onSubmit={handleQuickExploreSubmit} className="card filter-panel" style={{ marginBottom: '22px' }}>
+      <ConciergeBar
+        checkIn={quickCheckIn}
+        checkOut={quickCheckOut}
+        guests={quickGuests}
+        onSelectRecommendation={(rec) =>
+          onSelectRecommendation?.({
+            hotelId: rec.hotelId,
+            roomId: rec.roomId,
+            guestsCount: Number(quickGuests || 2)
+          })
+        }
+      />
+
+      <form onSubmit={handleQuickExploreSubmit} className="card glass-panel filter-panel" style={{ marginBottom: '22px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '10px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700 }}>
             <Search size={17} color="#0d9488" />
@@ -416,14 +431,15 @@ export function DashboardPage({
           return (
             <article
               key={hotel.hotelId}
-              className="card property-hub-card stagger-card"
-              style={{ '--stagger-idx': idx }}
+              className="card glass-panel luxury-card-hover property-hub-card stagger-reveal"
+              style={{ '--stagger-index': idx }}
             >
-              <div className="property-hub-media">
+              <div className="property-hub-media aspect-16-10">
                 <SmartImage
                   src={getHotelImage(hotel.hotelId)}
                   alt={`${hotel.name} exterior`}
                   fallbackTitle={hotel.name}
+                  className="ken-burns-img"
                 />
                 <div className="media-overlay-badge">
                   <span className="room-id-tag">

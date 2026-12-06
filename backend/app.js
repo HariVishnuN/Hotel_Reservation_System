@@ -12,6 +12,7 @@ import { reservationRouter } from './routes/reservationRoutes.js';
 import { waitlistRouter } from './routes/waitlistRoutes.js';
 import { savedStaysRouter } from './routes/savedStaysRoutes.js';
 import { analyticsRouter } from './routes/analyticsRoutes.js';
+import { conciergeRouter } from './routes/conciergeRoutes.js';
 
 export function createApp() {
   const app = express();
@@ -65,6 +66,7 @@ export function createApp() {
   app.use('/api/reservations', reservationRouter);
   app.use('/api/waitlist', waitlistRouter);
   app.use('/api/saved-stays', savedStaysRouter);
+  app.use('/api/concierge', conciergeRouter);
   app.use('/api', analyticsRouter);
 
   app.use('/api', (req, res) => {
