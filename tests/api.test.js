@@ -1033,4 +1033,29 @@ describe('AetherStay Cloud Zone Catalog, Real OTP & Retention API Suite', () => 
     assert.ok(activityRes.body.lastUpdatedAt);
     assert.ok(activityRes.body.funnel.views >= 1);
   });
+
+  it('allows CORS preflight with Idempotency-Key, X-Idempotency-Key, X-Request-Id and preserves CORS on JSON errors', async () => {
+    const preflight = await apiCall(app, '/api/bookings', {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://aetherstay-cloud.vercel.app',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'Content-Type, Authorization, Idempotency-Key, X-Idempotency-Key, X-Request-Id'
+      }
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers['access-control-allow-origin'], 'https://aetherstay-cloud.vercel.app');
+    assert.match(preflight.headers['access-control-allow-methods'], /PUT/);
+    assert.match(preflight.headers['access-control-allow-headers'], /Idempotency-Key/i);
+    assert.match(preflight.headers['access-control-allow-headers'], /X-Idempotency-Key/i);
+    assert.match(preflight.headers['access-control-allow-headers'], /X-Request-Id/i);
+
+    const errRes = await apiCall(app, '/api/bookings/missing-route', {
+      method: 'GET',
+      headers: { Origin: 'https://aetherstay-cloud.vercel.app' }
+    });
+    assert.equal(errRes.status, 404);
+    assert.equal(errRes.body.error.code, 'ROUTE_NOT_FOUND');
+    assert.equal(errRes.headers['access-control-allow-origin'], 'https://aetherstay-cloud.vercel.app');
+  });
 });

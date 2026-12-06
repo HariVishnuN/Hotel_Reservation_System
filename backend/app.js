@@ -14,28 +14,35 @@ import { savedStaysRouter } from './routes/savedStaysRoutes.js';
 import { analyticsRouter } from './routes/analyticsRoutes.js';
 import { conciergeRouter } from './routes/conciergeRoutes.js';
 
+function isOriginAllowed(origin) {
+  if (!origin) return true;
+  const normalized = origin.replace(/\/+$/, '');
+  return (
+    config.allowedOrigins.includes(normalized) ||
+    normalized.endsWith('.vercel.app') ||
+    config.nodeEnv !== 'production'
+  );
+}
+
 export function createApp() {
   const app = express();
 
-  app.use(
-    cors({
-      origin(origin, callback) {
-        if (!origin) return callback(null, true);
-        const normalized = origin.replace(/\/+$/, '');
-        if (
-          config.allowedOrigins.includes(normalized) ||
-          normalized.endsWith('.vercel.app') ||
-          config.nodeEnv !== 'production'
-        ) {
-          return callback(null, true);
-        }
-        return callback(new AppError(403, 'Origin not allowed by CORS policy.', 'CORS_FORBIDDEN'));
-      },
-      methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization'],
-      credentials: true
-    })
-  );
+  const corsOptions = {
+    origin(origin, callback) {
+      if (isOriginAllowed(origin)) {
+        return callback(null, true);
+      }
+      return callback(new AppError(403, 'Origin not allowed by CORS policy.', 'CORS_FORBIDDEN'));
+    },
+    methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Idempotency-Key', 'X-Request-Id'],
+    exposedHeaders: ['X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset', 'Retry-After'],
+    credentials: true,
+    optionsSuccessStatus: 204
+  };
+
+  app.use(cors(corsOptions));
+  app.options('*', cors(corsOptions));
 
   app.use(express.json({ limit: '1mb' }));
   app.use('/api', createRateLimiter({ keyPrefix: 'api' }));
@@ -79,6 +86,12 @@ export function createApp() {
   });
 
   app.use((err, req, res, _next) => {
+    const reqOrigin = req.headers?.origin;
+    if (reqOrigin && isOriginAllowed(reqOrigin) && !res.getHeader('Access-Control-Allow-Origin')) {
+      res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Vary', 'Origin');
+    }
     if (err instanceof AppError) {
       return sendError(res, err.statusCode, err.code, err.message, err.details);
     }

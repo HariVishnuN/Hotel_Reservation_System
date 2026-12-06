@@ -107,5 +107,10 @@ describe('AetherStay Cloud Frontend Persona Routing, Validation & Resilience Sui
     assert.match(navbarSrc, /aria-controls="mobile-nav-drawer"/);
     assert.match(navbarSrc, /e\.key === 'Escape'/);
     assert.match(navbarSrc, /e\.key === 'Tab'/);
+
+    const clientSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/services/apiClient.js'), 'utf8');
+    assert.match(clientSrc, /DEFAULT_TIMEOUT_MS = 55000/);
+    assert.match(clientSrc, /GATEWAY_TIMEOUT/);
+    assert.match(clientSrc, /BROWSER_OFFLINE/);
   });
 });
