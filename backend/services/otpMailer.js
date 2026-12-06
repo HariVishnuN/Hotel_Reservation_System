@@ -55,13 +55,19 @@ async function sendTransactionalEmail({ email, fullName, subject, textBody, html
         }),
         signal: AbortSignal.timeout(10000)
       });
-      const data = await response.json().catch(() => ({}));
-      if (response.ok && data?.ok !== false) {
+      const rawText = await response.text();
+      let data = null;
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        data = null;
+      }
+      if (response.ok && data && typeof data === 'object' && (data.ok === true || data.sent === true)) {
         return {
           channel: 'gmail_https_relay',
           delivered: true,
           recipient: email,
-          messageId: data?.messageId || messageId
+          messageId: data.messageId || messageId
         };
       }
       return {
@@ -69,7 +75,7 @@ async function sendTransactionalEmail({ email, fullName, subject, textBody, html
         delivered: false,
         recipient: email,
         messageId,
-        error: data?.error || data?.message || `Gmail relay HTTP ${response.status}`
+        error: data?.error || `Apps Script returned non-JSON or ok=false (HTTP ${response.status})`
       };
     } catch (err) {
       return {
