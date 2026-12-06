@@ -70,6 +70,7 @@ export const config = {
     smtpSecure: (process.env.SMTP_SECURE || 'false').toLowerCase() === 'true',
     smtpUser: process.env.SMTP_USER || '',
     smtpPass: process.env.SMTP_PASS || '',
+    gmailWebhookUrl: (process.env.GMAIL_WEBHOOK_URL || '').trim(),
     brevoApiKey: process.env.BREVO_API_KEY || '',
     resendApiKey: process.env.RESEND_API_KEY || '',
     webhookUrl: process.env.OTP_EMAIL_WEBHOOK_URL || ''

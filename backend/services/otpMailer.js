@@ -41,6 +41,47 @@ function parseFromIdentity(rawFrom) {
 async function sendTransactionalEmail({ email, fullName, subject, textBody, htmlBody, outboxTag, webhookPayload }) {
   const messageId = `msg-${crypto.randomUUID().slice(0, 10)}`;
 
+  if (config.otp.gmailWebhookUrl) {
+    try {
+      const response = await fetch(config.otp.gmailWebhookUrl, {
+        method: 'POST',
+        redirect: 'follow',
+        headers: { 'content-type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          to: email,
+          subject,
+          html: htmlBody,
+          senderName: 'AetherStay Cloud'
+        }),
+        signal: AbortSignal.timeout(10000)
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok && data?.ok !== false) {
+        return {
+          channel: 'gmail_https_relay',
+          delivered: true,
+          recipient: email,
+          messageId: data?.messageId || messageId
+        };
+      }
+      return {
+        channel: 'gmail_https_relay_failed',
+        delivered: false,
+        recipient: email,
+        messageId,
+        error: data?.error || data?.message || `Gmail relay HTTP ${response.status}`
+      };
+    } catch (err) {
+      return {
+        channel: 'gmail_https_relay_failed',
+        delivered: false,
+        recipient: email,
+        messageId,
+        error: err.message
+      };
+    }
+  }
+
   if (config.otp.brevoApiKey) {
     try {
       const sender = parseFromIdentity(config.otp.fromEmail);
