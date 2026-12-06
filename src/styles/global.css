@@ -1464,7 +1464,47 @@ a:focus-visible {
   }
 }
 
+.field-error {
+  color: var(--status-danger);
+  font-size: 0.75rem;
+  font-weight: 600;
+  margin-top: 2px;
+}
+
+.mobile-menu-btn {
+  display: none;
+}
+
+.mobile-nav-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(15, 23, 42, 0.36);
+  backdrop-filter: blur(4px);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.mobile-nav-drawer {
+  width: min(320px, 86vw);
+  height: 100%;
+  background: rgba(255, 255, 255, 0.96);
+  border-left: 1px solid var(--border-light);
+  box-shadow: var(--shadow-lg);
+  padding: 20px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 @media (max-width: 960px) {
+  .desktop-only-nav,
+  .desktop-only-actions {
+    display: none !important;
+  }
+  .mobile-menu-btn {
+    display: inline-flex;
+  }
   .auth-layout {
     grid-template-columns: 1fr;
   }
@@ -1475,14 +1515,8 @@ a:focus-visible {
     grid-template-columns: 1fr;
   }
   .navbar-inner {
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     padding: 10px 0;
-  }
-  .nav-tabs {
-    order: 3;
-    width: 100%;
-    overflow-x: auto;
-    justify-content: flex-start;
   }
 }
 

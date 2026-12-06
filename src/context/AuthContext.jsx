@@ -9,6 +9,7 @@ export function AuthProvider({ children }) {
   const [cloudHealth, setCloudHealth] = useState(null);
   const [loyalty, setLoyalty] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [sessionExpiredNotice, setSessionExpiredNotice] = useState(false);
 
   const refreshSession = useCallback(async () => {
     try {
@@ -34,6 +35,17 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     refreshSession();
   }, [refreshSession]);
+
+  useEffect(() => {
+    const onUnauthorized = () => {
+      localStorage.removeItem('aetherstay_token');
+      setUser(null);
+      setLoyalty(null);
+      setSessionExpiredNotice(true);
+    };
+    window.addEventListener('aetherstay:unauthorized', onUnauthorized);
+    return () => window.removeEventListener('aetherstay:unauthorized', onUnauthorized);
+  }, []);
 
   const login = useCallback(async ({ email, password }) => {
     const res = await apiRequest('/api/auth/login', {
@@ -96,6 +108,8 @@ export function AuthProvider({ children }) {
         cloudHealth,
         loyalty,
         loading,
+        sessionExpiredNotice,
+        clearSessionExpiredNotice: () => setSessionExpiredNotice(false),
         isStaffOrAdmin: user?.role === 'staff' || user?.role === 'admin',
         isAdmin: user?.role === 'admin',
         login,

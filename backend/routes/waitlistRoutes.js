@@ -8,6 +8,7 @@ import { buildStayPriceBreakdown, computeDynamicPricing } from '../utils/pricing
 import { buildExpressCheckIn } from '../utils/expressPass.js';
 import { calculateHotelOccupancy } from '../services/hotelAnalyticsService.js';
 import { assertHotelOwnership, resolveAdminHotelScope } from '../utils/ownership.js';
+import { sendError } from '../utils/errors.js';
 import { waitlistCreateSchema } from '../validators/schemas.js';
 
 export const waitlistRouter = Router();
@@ -36,17 +37,17 @@ waitlistRouter.post('/', authenticate(), async (req, res, next) => {
   try {
     const parsed = waitlistCreateSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Invalid waitlist payload.', details: parsed.error.flatten() });
+      return sendError(res, 400, 'INVALID_WAITLIST_PAYLOAD', 'Invalid waitlist payload.', parsed.error.flatten());
     }
     const input = parsed.data;
     if (calculateNights(input.checkInDate, input.checkOutDate) <= 0) {
-      return res.status(400).json({ error: 'checkOutDate must be after checkInDate.' });
+      return sendError(res, 400, 'INVALID_DATE_RANGE', 'checkOutDate must be after checkInDate.');
     }
 
     const store = getDataStore();
     const hotel = await store.getHotel(input.hotelId);
-    if (!hotel) {
-      return res.status(404).json({ error: `Hotel ${input.hotelId} not found.` });
+    if (!hotel || ((hotel.publishedStatus || 'published') === 'draft' && hotel.ownerId !== req.user.id)) {
+      return sendError(res, 404, 'HOTEL_NOT_FOUND', `Hotel ${input.hotelId} not found.`);
     }
 
     const waitlistId = `WL-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
@@ -102,18 +103,16 @@ waitlistRouter.post('/:waitlistId/claim', authenticate(), async (req, res, next)
     const store = getDataStore();
     const entry = await store.getWaitlistEntry(req.params.waitlistId);
     if (!entry) {
-      return res.status(404).json({ error: `Waitlist entry ${req.params.waitlistId} not found.` });
+      return sendError(res, 404, 'WAITLIST_NOT_FOUND', `Waitlist entry ${req.params.waitlistId} not found.`);
     }
     if (req.user.role === 'guest' && entry.userId !== req.user.id && entry.guestEmail !== req.user.email) {
-      return res.status(403).json({ error: 'You can only claim your own waitlist promotion.' });
+      return sendError(res, 403, 'FORBIDDEN', 'You can only claim your own waitlist promotion.');
     }
     if (entry.status !== 'promoted' && entry.status !== 'Notified') {
-      return res.status(409).json({
-        error: `Waitlist entry is ${entry.status} and cannot be claimed.`
-      });
+      return sendError(res, 409, 'INVALID_WAITLIST_STATE', `Waitlist entry is ${entry.status} and cannot be claimed.`);
     }
     if (entry.holdExpiresAt && Date.now() > Date.parse(entry.holdExpiresAt)) {
-      return res.status(410).json({ error: 'Priority 15-minute waitlist hold has expired.', code: 'HOLD_EXPIRED' });
+      return sendError(res, 410, 'HOLD_EXPIRED', 'Priority 15-minute waitlist hold has expired.');
     }
 
     const [hotel, allRooms, existingReservations] = await Promise.all([
@@ -122,7 +121,7 @@ waitlistRouter.post('/:waitlistId/claim', authenticate(), async (req, res, next)
       store.listReservations({ hotelId: entry.hotelId })
     ]);
     if (!hotel) {
-      return res.status(404).json({ error: `Hotel ${entry.hotelId} not found.` });
+      return sendError(res, 404, 'HOTEL_NOT_FOUND', `Hotel ${entry.hotelId} not found.`);
     }
 
     const targetRoomId = entry.roomId || entry.notificationPayload?.promotedRoomId || null;
@@ -140,7 +139,7 @@ waitlistRouter.post('/:waitlistId/claim', authenticate(), async (req, res, next)
         });
 
     if (!room) {
-      return res.status(409).json({ error: 'No matching room is currently free for the promoted dates.' });
+      return sendError(res, 409, 'NO_MATCHING_ROOM_FREE', 'No matching room is currently free for the promoted dates.');
     }
 
     const nights = Math.max(1, calculateNights(entry.checkInDate, entry.checkOutDate));

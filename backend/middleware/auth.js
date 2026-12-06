@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import { config } from '../config/env.js';
+import { sendError } from '../utils/errors.js';
 
 const ephemeralEmulatorSecret = process.env.EMULATOR_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
@@ -92,10 +93,7 @@ export function authenticate({ optional = false } = {}) {
         req.user = null;
         return next();
       }
-      return res.status(401).json({
-        error: 'Authentication required. Sign in via Supabase Auth.',
-        code: 'UNAUTHORIZED'
-      });
+      return sendError(res, 401, 'UNAUTHORIZED', 'Authentication required. Sign in via Supabase Auth.');
     }
 
     try {
@@ -108,19 +106,13 @@ export function authenticate({ optional = false } = {}) {
           req.user = null;
           return next();
         }
-        return res.status(401).json({
-          error: 'Session token is invalid or expired.',
-          code: 'INVALID_TOKEN'
-        });
+        return sendError(res, 401, 'INVALID_TOKEN', 'Session token is invalid or expired.');
       }
 
       req.user = user;
       return next();
-    } catch (err) {
-      return res.status(401).json({
-        error: 'Unable to validate authentication token.',
-        code: 'AUTH_VERIFICATION_FAILED'
-      });
+    } catch {
+      return sendError(res, 401, 'AUTH_VERIFICATION_FAILED', 'Unable to validate authentication token.');
     }
   };
 }
@@ -128,16 +120,10 @@ export function authenticate({ optional = false } = {}) {
 export function requireRole(...roles) {
   return (req, res, next) => {
     if (!req.user) {
-      return res.status(401).json({
-        error: 'Authentication required.',
-        code: 'UNAUTHORIZED'
-      });
+      return sendError(res, 401, 'UNAUTHORIZED', 'Authentication required.');
     }
     if (!roles.includes(req.user.role)) {
-      return res.status(403).json({
-        error: `Access restricted. Required role: ${roles.join(' or ')}.`,
-        code: 'FORBIDDEN'
-      });
+      return sendError(res, 403, 'FORBIDDEN', `Access restricted. Required role: ${roles.join(' or ')}.`);
     }
     return next();
   };

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { getDataStore } from '../store/index.js';
 import { authenticate } from '../middleware/auth.js';
+import { sendError } from '../utils/errors.js';
 import { savedStaySchema } from '../validators/schemas.js';
 
 export const savedStaysRouter = Router();
@@ -47,12 +48,12 @@ savedStaysRouter.post('/', authenticate(), async (req, res, next) => {
   try {
     const parsed = savedStaySchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Invalid saved stay payload.', details: parsed.error.flatten() });
+      return sendError(res, 400, 'INVALID_SAVED_STAY', 'Invalid saved stay payload.', parsed.error.flatten());
     }
     const store = getDataStore();
     const room = await store.getRoom(parsed.data.hotelId, parsed.data.roomId);
     if (!room) {
-      return res.status(404).json({ error: `Room ${parsed.data.roomId} not found at ${parsed.data.hotelId}.` });
+      return sendError(res, 404, 'ROOM_NOT_FOUND', `Room ${parsed.data.roomId} not found at ${parsed.data.hotelId}.`);
     }
     const saved = await store.upsertSavedStay(req.user.id, {
       ...parsed.data,

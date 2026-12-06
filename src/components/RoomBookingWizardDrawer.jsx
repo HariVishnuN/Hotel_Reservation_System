@@ -53,6 +53,7 @@ export function RoomBookingWizardDrawer({
   const [confirmation, setConfirmation] = useState(null);
   const [showArena, setShowArena] = useState(false);
   const [celebrateKey, setCelebrateKey] = useState(0);
+  const [idempotencyKey, setIdempotencyKey] = useState('');
 
   useEffect(() => {
     if (!room) return;
@@ -65,6 +66,7 @@ export function RoomBookingWizardDrawer({
     setConflictMessage('');
     setConfirmation(null);
     setShowArena(false);
+    setIdempotencyKey(`idem-${room.hotelId}-${room.roomId}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`);
     apiRequest(`/api/rooms/${room.hotelId}/${room.roomId}/view`, { method: 'POST' }).catch(() => {});
   }, [room, initialCheckIn, initialCheckOut, initialGuests, initialRequests, user]);
 
@@ -104,6 +106,7 @@ export function RoomBookingWizardDrawer({
     try {
       const res = await apiRequest('/api/reservations', {
         method: 'POST',
+        headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {},
         body: {
           hotelId: room.hotelId,
           roomId: room.roomId,
@@ -111,7 +114,8 @@ export function RoomBookingWizardDrawer({
           checkOutDate,
           guestsCount: Number(guestsCount),
           guestName: guestName.trim() || user?.fullName,
-          specialRequests: specialRequests.trim()
+          specialRequests: specialRequests.trim(),
+          ...(idempotencyKey ? { idempotencyKey } : {})
         }
       });
       setConfirmation(res);
@@ -410,13 +414,30 @@ export function RoomBookingWizardDrawer({
                 <span className="mono">₹{breakdown.roomSubtotal.toFixed(2)}</span>
               </div>
               <div className="breakdown-row">
-                <span>Taxes & Cloud Service Fee (12%)</span>
-                <span className="mono">₹{breakdown.taxesAndFees.toFixed(2)}</span>
+                <span>12% GST & Cloud Service Fee</span>
+                <span className="mono tabular-nums">₹{breakdown.taxesAndFees.toFixed(2)}</span>
               </div>
               <div className="breakdown-total">
-                <span>Total Amount</span>
-                <span className="mono" style={{ color: 'var(--accent-teal-hover)' }}>₹{breakdown.totalAmount.toFixed(2)}</span>
+                <span>Total Amount (incl. 12% GST)</span>
+                <span className="mono tabular-nums" style={{ color: 'var(--accent-teal-hover)' }}>₹{breakdown.totalAmount.toFixed(2)}</span>
               </div>
+            </div>
+
+            <div
+              style={{
+                background: 'var(--bg-teal-soft)',
+                border: '1px solid var(--accent-teal-border)',
+                borderRadius: '10px',
+                padding: '10px 12px',
+                fontSize: '0.77rem',
+                color: 'var(--text-secondary)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '4px'
+              }}
+            >
+              <strong>Booking & Cancellation Policy</strong>
+              <span>Free self-cancellation prior to check-in with automatic room release & full credit refund. Check-in {room.checkInTime || '14:00'} • Check-out {room.checkOutTime || '11:00'}.</span>
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '0.79rem', color: 'var(--text-muted)' }}>
@@ -488,16 +509,22 @@ export function RoomBookingWizardDrawer({
                   {confirmation.reservation.expressCheckIn?.code || `AST-${String(confirmation.reservation.reservationId).slice(-6)}`} • {confirmation.reservation.expressCheckIn?.roomReadiness || 'READY'}
                 </strong>
               </div>
+              <div className="breakdown-row">
+                <span>12% GST Invoice Breakdown</span>
+                <span className="mono tabular-nums">
+                  ₹{confirmation.itemizedBreakdown.roomSubtotal.toFixed(2)} + ₹{confirmation.itemizedBreakdown.taxesAndFees.toFixed(2)} GST
+                </span>
+              </div>
               <div className="breakdown-total">
-                <span>Total Confirmed</span>
-                <span className="mono" style={{ color: 'var(--accent-teal-hover)' }}>
+                <span>Total Confirmed (incl. GST)</span>
+                <span className="mono tabular-nums" style={{ color: 'var(--accent-teal-hover)' }}>
                   ₹{confirmation.itemizedBreakdown.totalAmount.toFixed(2)}
                 </span>
               </div>
             </div>
 
             <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '8px' }}>
-              <div style={{ display: 'flex', gap: '8px' }}>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   className="btn btn-sky btn-sm"
@@ -515,13 +542,13 @@ export function RoomBookingWizardDrawer({
                   onClick={async () => {
                     try {
                       await navigator.clipboard.writeText(buildShareableTripSummary(confirmation.reservation));
-                      addToast('Shareable trip itinerary copied!', { type: 'info' });
+                      addToast('Printable GST receipt & trip summary copied!', { type: 'info' });
                     } catch {
                     }
                   }}
                 >
                   <Share2 size={14} />
-                  <span>Share Summary</span>
+                  <span>Copy GST Receipt</span>
                 </button>
               </div>
               <button
@@ -532,7 +559,7 @@ export function RoomBookingWizardDrawer({
                   onNavigateBookings();
                 }}
               >
-                Open Digital Pass (/bookings)
+                Open Digital Pass (/my-stays)
               </button>
             </div>
           </div>

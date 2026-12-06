@@ -1,9 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Save, X } from 'lucide-react';
+import {
+  HOUSEKEEPING_DISPLAY_OPTIONS,
+  displayHousekeepingStatus,
+  validateRoomForm
+} from '../utils/formatting.js';
 
 const ROOM_TYPES = ['Standard', 'Deluxe', 'Executive Suite', 'Family Villa', 'Presidential Suite'];
-const ROOM_STATUSES = ['Available', 'Reserved', 'Occupied', 'Maintenance'];
-const HOUSEKEEPING_STATUSES = ['Clean', 'Dirty', 'In Progress', 'Inspected'];
+const ROOM_STATUSES = ['Available', 'Occupied', 'Maintenance'];
 const FACILITY_PRESETS = [
   'Wi-Fi',
   'AC',
@@ -18,47 +22,61 @@ const FACILITY_PRESETS = [
 ];
 
 export function StaffRoomModal({ isOpen, mode, initialRoom, hotels, onClose, onSave }) {
-  const [hotelId, setHotelId] = useState(hotels[0]?.hotelId || 'HTL-BLR-01');
+  const [hotelId, setHotelId] = useState(hotels[0]?.hotelId || '');
   const [roomId, setRoomId] = useState('');
   const [roomType, setRoomType] = useState('Deluxe');
   const [roomCapacity, setRoomCapacity] = useState(2);
-  const [pricePerNight, setPricePerNight] = useState(160);
+  const [pricePerNight, setPricePerNight] = useState(2500);
   const [roomStatus, setRoomStatus] = useState('Available');
   const [housekeepingStatus, setHousekeepingStatus] = useState('Clean');
+  const [maintenanceNote, setMaintenanceNote] = useState('');
   const [floor, setFloor] = useState(2);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [facilities, setFacilities] = useState(['Wi-Fi', 'AC', 'Smart TV']);
+  const [facilities, setFacilities] = useState(['Wi-Fi', 'AC', 'Workspace', 'Smart TV']);
+  const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
+    setErrors({});
     if (mode === 'edit' && initialRoom) {
       setHotelId(initialRoom.hotelId);
       setRoomId(initialRoom.roomId);
       setRoomType(initialRoom.roomType);
       setRoomCapacity(initialRoom.roomCapacity);
       setPricePerNight(initialRoom.pricesPerNight ?? initialRoom.pricePerNight);
-      setRoomStatus(initialRoom.roomStatus);
-      setHousekeepingStatus(initialRoom.housekeepingStatus || 'Clean');
+      setRoomStatus(initialRoom.roomStatus === 'Reserved' ? 'Available' : initialRoom.roomStatus);
+      setHousekeepingStatus(displayHousekeepingStatus(initialRoom.housekeepingStatus || 'Clean'));
+      setMaintenanceNote(initialRoom.maintenanceNote || '');
       setFloor(initialRoom.floor || 1);
       setTitle(initialRoom.title || '');
       setDescription(initialRoom.description || '');
       setFacilities(initialRoom.facilities || ['Wi-Fi', 'AC']);
     } else {
-      setHotelId(hotels[0]?.hotelId || 'HTL-BLR-01');
+      setHotelId(hotels[0]?.hotelId || '');
       setRoomId('');
       setRoomType('Deluxe');
       setRoomCapacity(2);
-      setPricePerNight(165);
+      setPricePerNight(2500);
       setRoomStatus('Available');
       setHousekeepingStatus('Clean');
+      setMaintenanceNote('');
       setFloor(2);
       setTitle('');
       setDescription('');
       setFacilities(['Wi-Fi', 'AC', 'Workspace', 'Smart TV']);
     }
   }, [isOpen, mode, initialRoom, hotels]);
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && !saving) onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, saving, onClose]);
 
   if (!isOpen) return null;
 
@@ -70,6 +88,10 @@ export function StaffRoomModal({ isOpen, mode, initialRoom, hotels, onClose, onS
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const validation = validateRoomForm({ hotelId, roomId, title, description, pricePerNight, roomCapacity });
+    setErrors(validation);
+    if (Object.keys(validation).length > 0) return;
+
     setSaving(true);
     try {
       await onSave({
@@ -84,6 +106,7 @@ export function StaffRoomModal({ isOpen, mode, initialRoom, hotels, onClose, onS
           pricePerNight: Number(pricePerNight),
           roomStatus,
           housekeepingStatus,
+          maintenanceNote: maintenanceNote.trim(),
           floor: Number(floor),
           title: title.trim(),
           description: description.trim(),
@@ -98,25 +121,25 @@ export function StaffRoomModal({ isOpen, mode, initialRoom, hotels, onClose, onS
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="room-modal-title">
-      <div className="modal-panel" style={{ maxWidth: '620px' }}>
+      <div className="modal-card" style={{ maxWidth: '640px', maxHeight: '90vh', overflowY: 'auto' }}>
         <div className="modal-header">
           <div>
-            <h2 id="room-modal-title" style={{ fontSize: '1.22rem' }}>
-              {mode === 'edit' ? `Update Room ${hotelId} • ${roomId}` : 'Add Room to MongoDB Inventory'}
+            <h2 id="room-modal-title" style={{ fontSize: '1.18rem' }}>
+              {mode === 'edit' ? `Update Room ${initialRoom?.hotelId} • ${initialRoom?.roomId}` : 'Add Suite to Owned Property'}
             </h2>
-            <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
-              Changes sync atomically with versioned optimistic concurrency in MongoDB.
+            <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+              Maintenance rooms are automatically excluded from guest availability and booking check-ins.
             </p>
           </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close modal">
+          <button type="button" className="icon-pill-btn" onClick={onClose} aria-label="Close">
             <X size={16} />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        <form onSubmit={handleSubmit} className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }} noValidate>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
             <div className="field">
-              <label htmlFor="rm-hotel">Hotel ID</label>
+              <label htmlFor="rm-hotel">Owned Property</label>
               <select
                 id="rm-hotel"
                 className="select"
@@ -126,40 +149,35 @@ export function StaffRoomModal({ isOpen, mode, initialRoom, hotels, onClose, onS
               >
                 {hotels.map((h) => (
                   <option key={h.hotelId} value={h.hotelId}>
-                    {h.hotelId} — {h.city}
+                    {h.hotelId} — {h.name}
                   </option>
                 ))}
               </select>
+              {errors.hotelId && <span className="field-error">{errors.hotelId}</span>}
             </div>
 
             <div className="field">
-              <label htmlFor="rm-id">Room ID</label>
+              <label htmlFor="rm-id">Room Number / Code</label>
               <input
                 id="rm-id"
                 className="input"
                 type="text"
-                placeholder="e.g., RM-405"
+                placeholder="e.g., RM-308"
                 value={roomId}
                 disabled={mode === 'edit'}
                 onChange={(e) => setRoomId(e.target.value)}
                 required
               />
+              {errors.roomId && <span className="field-error">{errors.roomId}</span>}
             </div>
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px' }}>
             <div className="field">
-              <label htmlFor="rm-type">Room Type</label>
-              <select
-                id="rm-type"
-                className="select"
-                value={roomType}
-                onChange={(e) => setRoomType(e.target.value)}
-              >
+              <label htmlFor="rm-type">Room Tier</label>
+              <select id="rm-type" className="select" value={roomType} onChange={(e) => setRoomType(e.target.value)}>
                 {ROOM_TYPES.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
+                  <option key={t} value={t}>{t}</option>
                 ))}
               </select>
             </div>
@@ -176,53 +194,41 @@ export function StaffRoomModal({ isOpen, mode, initialRoom, hotels, onClose, onS
                 onChange={(e) => setRoomCapacity(e.target.value)}
                 required
               />
+              {errors.roomCapacity && <span className="field-error">{errors.roomCapacity}</span>}
             </div>
 
             <div className="field">
               <label htmlFor="rm-price">Base Price / Night (₹)</label>
               <input
                 id="rm-price"
-                className="input"
+                className="input mono"
                 type="number"
                 min="20"
                 max="500000"
-                step="5"
+                step="50"
                 value={pricePerNight}
                 onChange={(e) => setPricePerNight(e.target.value)}
                 required
               />
+              {errors.pricePerNight && <span className="field-error">{errors.pricePerNight}</span>}
             </div>
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px' }}>
             <div className="field">
               <label htmlFor="rm-status">Room Status</label>
-              <select
-                id="rm-status"
-                className="select"
-                value={roomStatus}
-                onChange={(e) => setRoomStatus(e.target.value)}
-              >
+              <select id="rm-status" className="select" value={roomStatus} onChange={(e) => setRoomStatus(e.target.value)}>
                 {ROOM_STATUSES.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
+                  <option key={s} value={s}>{s}</option>
                 ))}
               </select>
             </div>
 
             <div className="field">
               <label htmlFor="rm-hk">Housekeeping</label>
-              <select
-                id="rm-hk"
-                className="select"
-                value={housekeepingStatus}
-                onChange={(e) => setHousekeepingStatus(e.target.value)}
-              >
-                {HOUSEKEEPING_STATUSES.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
+              <select id="rm-hk" className="select" value={housekeepingStatus} onChange={(e) => setHousekeepingStatus(e.target.value)}>
+                {HOUSEKEEPING_DISPLAY_OPTIONS.map((s) => (
+                  <option key={s} value={s}>{s}</option>
                 ))}
               </select>
             </div>
@@ -243,6 +249,18 @@ export function StaffRoomModal({ isOpen, mode, initialRoom, hotels, onClose, onS
           </div>
 
           <div className="field">
+            <label htmlFor="rm-maint-note">Maintenance Note (Optional)</label>
+            <input
+              id="rm-maint-note"
+              className="input"
+              type="text"
+              placeholder="e.g., HVAC filter check scheduled, balcony polish..."
+              value={maintenanceNote}
+              onChange={(e) => setMaintenanceNote(e.target.value)}
+            />
+          </div>
+
+          <div className="field">
             <label htmlFor="rm-title">Room Title</label>
             <input
               id="rm-title"
@@ -253,6 +271,7 @@ export function StaffRoomModal({ isOpen, mode, initialRoom, hotels, onClose, onS
               onChange={(e) => setTitle(e.target.value)}
               required
             />
+            {errors.title && <span className="field-error">{errors.title}</span>}
           </div>
 
           <div className="field">
@@ -266,10 +285,11 @@ export function StaffRoomModal({ isOpen, mode, initialRoom, hotels, onClose, onS
               onChange={(e) => setDescription(e.target.value)}
               required
             />
+            {errors.description && <span className="field-error">{errors.description}</span>}
           </div>
 
           <div className="field">
-            <label>Facilities (Select at least one)</label>
+            <label>Facilities</label>
             <div className="chip-group">
               {FACILITY_PRESETS.map((fac) => (
                 <button

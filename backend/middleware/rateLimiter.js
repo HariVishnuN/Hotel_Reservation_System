@@ -1,4 +1,5 @@
 import { config } from '../config/env.js';
+import { sendError } from '../utils/errors.js';
 
 const buckets = new Map();
 let totalAllowed = 0;
@@ -37,12 +38,16 @@ export function createRateLimiter({ keyPrefix = 'global', maxRequests = config.r
 
     if (entry.count > maxRequests) {
       totalThrottled += 1;
-      res.setHeader('Retry-After', String(Math.max(1, resetSeconds)));
-      return res.status(429).json({
-        error: 'Rate limit exceeded. Please retry shortly.',
-        code: 'RATE_LIMIT_EXCEEDED',
-        retryAfterSeconds: Math.max(1, resetSeconds)
-      });
+      const retryAfterSeconds = Math.max(1, resetSeconds);
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      return sendError(
+        res,
+        429,
+        'RATE_LIMIT_EXCEEDED',
+        'Rate limit exceeded. Please retry shortly.',
+        null,
+        { retryAfterSeconds }
+      );
     }
 
     totalAllowed += 1;

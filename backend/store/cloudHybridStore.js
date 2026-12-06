@@ -10,6 +10,7 @@ import { buildExpressCheckIn } from '../utils/expressPass.js';
 import { datesOverlap } from '../utils/dates.js';
 import { DEFAULT_DEMO_OWNER_EMAIL, DEFAULT_DEMO_OWNER_ID } from '../data/seedData.js';
 import { DEFAULT_YIELD_AUTOPILOT } from '../utils/pricing.js';
+import { normalizeHousekeepingStatus } from '../validators/schemas.js';
 
 function isSchemaDriftError(error) {
   if (!error) return false;
@@ -41,6 +42,10 @@ function mapHotelFromDb(row, override = null) {
     country: row.country,
     address: row.address,
     description: override?.description || row.description || '',
+    heroImageUrl: override?.heroImageUrl || row.hero_image_url || '',
+    checkInTime: override?.checkInTime || row.check_in_time || '14:00',
+    checkOutTime: override?.checkOutTime || row.check_out_time || '11:00',
+    publishedStatus: override?.publishedStatus || row.published_status || 'published',
     baseAmenities: override?.baseAmenities || ['Wi-Fi', '24x7 Front Desk'],
     starRating: Number(row.star_rating),
     occupancyPricingEnabled: Boolean(row.occupancy_pricing_enabled),
@@ -121,6 +126,7 @@ export class CloudHybridStore {
     this.hotelMetaOverrides = new Map();
     this.metaHydrated = false;
     this.activityCache = [];
+    this.idempotencyCache = new Map();
   }
 
   async getRoomsCollection() {
@@ -240,6 +246,10 @@ export class CloudHybridStore {
       yieldAutopilot: autopilot,
       stayCategory: payload.stayCategory || 'Hotel',
       description: payload.description || '',
+      heroImageUrl: payload.heroImageUrl || '',
+      checkInTime: payload.checkInTime || '14:00',
+      checkOutTime: payload.checkOutTime || '11:00',
+      publishedStatus: payload.publishedStatus || 'published',
       baseAmenities: payload.baseAmenities || ['Wi-Fi', '24x7 Front Desk']
     };
     this.hotelMetaOverrides.set(candidateId, metaPayload);
@@ -267,6 +277,10 @@ export class CloudHybridStore {
         stay_category: payload.stayCategory || 'Hotel',
         owner_id: owner.id,
         owner_email: owner.email,
+        hero_image_url: payload.heroImageUrl || '',
+        check_in_time: payload.checkInTime || '14:00',
+        check_out_time: payload.checkOutTime || '11:00',
+        published_status: payload.publishedStatus || 'published',
         yield_autopilot: autopilot
       })
       .select('*')
@@ -297,6 +311,111 @@ export class CloudHybridStore {
     return mapHotelFromDb(insertRes.data, metaPayload);
   }
 
+  async updateHotel(hotelId, updates) {
+    const existing = await this.getHotel(hotelId);
+    if (!existing) throw new AppError(404, `Hotel ${hotelId} not found`, 'HOTEL_NOT_FOUND');
+
+    const prevMeta = this.hotelMetaOverrides.get(hotelId) || {
+      ownerId: existing.ownerId,
+      ownerEmail: existing.ownerEmail
+    };
+    const nextMeta = {
+      ...prevMeta,
+      ...(updates.stayCategory !== undefined ? { stayCategory: updates.stayCategory } : {}),
+      ...(updates.description !== undefined ? { description: updates.description } : {}),
+      ...(updates.heroImageUrl !== undefined ? { heroImageUrl: updates.heroImageUrl } : {}),
+      ...(updates.checkInTime !== undefined ? { checkInTime: updates.checkInTime } : {}),
+      ...(updates.checkOutTime !== undefined ? { checkOutTime: updates.checkOutTime } : {}),
+      ...(updates.publishedStatus !== undefined ? { publishedStatus: updates.publishedStatus } : {}),
+      ...(updates.baseAmenities !== undefined ? { baseAmenities: updates.baseAmenities } : {})
+    };
+    this.hotelMetaOverrides.set(hotelId, nextMeta);
+
+    const dbPatch = {};
+    if (updates.name !== undefined) dbPatch.name = updates.name;
+    if (updates.city !== undefined) dbPatch.city = updates.city;
+    if (updates.zone !== undefined) dbPatch.zone = updates.zone;
+    if (updates.address !== undefined) {
+      dbPatch.address = updates.address;
+      dbPatch.landmark = updates.address;
+      dbPatch.nearby_landmarks = updates.address;
+    }
+    if (updates.rating !== undefined) dbPatch.star_rating = Number(updates.rating);
+    if (updates.occupancyPricingEnabled !== undefined) dbPatch.occupancy_pricing_enabled = Boolean(updates.occupancyPricingEnabled);
+    if (updates.stayCategory !== undefined) dbPatch.stay_category = updates.stayCategory;
+    if (updates.heroImageUrl !== undefined) dbPatch.hero_image_url = updates.heroImageUrl;
+    if (updates.checkInTime !== undefined) dbPatch.check_in_time = updates.checkInTime;
+    if (updates.checkOutTime !== undefined) dbPatch.check_out_time = updates.checkOutTime;
+    if (updates.publishedStatus !== undefined) dbPatch.published_status = updates.publishedStatus;
+
+    let updatedRow = null;
+    if (Object.keys(dbPatch).length > 0) {
+      const res = await this.supabaseAdmin.from('hotels').update(dbPatch).eq('hotel_id', hotelId).select('*').maybeSingle();
+      if (res.error && isSchemaDriftError(res.error)) {
+        const safePatch = { ...dbPatch };
+        delete safePatch.hero_image_url;
+        delete safePatch.check_in_time;
+        delete safePatch.check_out_time;
+        delete safePatch.published_status;
+        if (safePatch.stay_category && !['Hotel', 'Inn', 'Heritage Hotel'].includes(safePatch.stay_category)) {
+          safePatch.stay_category = 'Hotel';
+        }
+        if (Object.keys(safePatch).length > 0) {
+          const retry = await this.supabaseAdmin.from('hotels').update(safePatch).eq('hotel_id', hotelId).select('*').maybeSingle();
+          updatedRow = retry.data;
+        }
+      } else if (res.error) {
+        throw new AppError(500, res.error.message, 'SUPABASE_ERROR');
+      } else {
+        updatedRow = res.data;
+      }
+    }
+
+    await this.appendAuditLog({
+      actorId: existing.ownerId,
+      actorEmail: existing.ownerEmail,
+      actorRole: 'admin',
+      action: 'HOTEL_META_SNAPSHOT',
+      entityType: 'hotel',
+      entityId: hotelId,
+      hotelId,
+      metadata: nextMeta
+    });
+
+    const merged = updatedRow ? mapHotelFromDb(updatedRow, nextMeta) : { ...existing, ...updates, ...nextMeta };
+    const col = await this.getRoomsCollection();
+    await col.updateMany(
+      { hotelId },
+      { $set: { hotelName: merged.name, city: merged.city, zone: merged.zone, stayCategory: merged.stayCategory } }
+    );
+    return merged;
+  }
+
+  async deleteHotel(hotelId) {
+    const existing = await this.getHotel(hotelId);
+    if (!existing) throw new AppError(404, `Hotel ${hotelId} not found`, 'HOTEL_NOT_FOUND');
+
+    const { data: active } = await this.supabaseAdmin
+      .from('reservations')
+      .select('reservation_id')
+      .eq('hotel_id', hotelId)
+      .in('booking_status', ['Confirmed', 'CheckedIn'])
+      .limit(1);
+    if (active && active.length > 0) {
+      throw new AppError(
+        409,
+        `Cannot delete ${hotelId} while Confirmed or CheckedIn bookings exist.`,
+        'HOTEL_HAS_ACTIVE_RESERVATIONS'
+      );
+    }
+
+    const col = await this.getRoomsCollection();
+    await col.deleteMany({ hotelId });
+    await this.supabaseAdmin.from('hotels').delete().eq('hotel_id', hotelId);
+    this.hotelMetaOverrides.delete(hotelId);
+    return existing;
+  }
+
   async updateHotelPricing(hotelId, occupancyPricingEnabled) {
     const { data, error } = await this.supabaseAdmin
       .from('hotels')
@@ -318,6 +437,8 @@ export class CloudHybridStore {
       surgePercent: Number(updates.surgePercent ?? 15),
       lowOccupancyThreshold: Number(updates.lowOccupancyThreshold ?? 25),
       discountPercent: Number(updates.discountPercent ?? 10),
+      minPriceGuard: updates.minPriceGuard ? Number(updates.minPriceGuard) : null,
+      maxPriceGuard: updates.maxPriceGuard ? Number(updates.maxPriceGuard) : null,
       enabled: updates.enabled !== false,
       customized: true,
       updatedAt: new Date().toISOString()
@@ -384,6 +505,15 @@ export class CloudHybridStore {
     return col.findOne({ hotelId, roomId }, { projection: { _id: 0 } });
   }
 
+  async findRoomsByRoomId(roomId, hotelIds = null) {
+    const col = await this.getRoomsCollection();
+    const query = { roomId: String(roomId || '').toUpperCase() };
+    if (Array.isArray(hotelIds)) {
+      query.hotelId = { $in: hotelIds };
+    }
+    return col.find(query, { projection: { _id: 0 } }).toArray();
+  }
+
   async createRoom(roomPayload) {
     const hotel = await this.getHotel(roomPayload.hotelId);
     if (!hotel) throw new AppError(404, `Hotel ${roomPayload.hotelId} not found`, 'HOTEL_NOT_FOUND');
@@ -400,6 +530,8 @@ export class CloudHybridStore {
       area: hotel.area || '',
       landmark: hotel.landmark || '',
       roomId: roomPayload.roomId.toUpperCase(),
+      housekeepingStatus: normalizeHousekeepingStatus(roomPayload.housekeepingStatus || 'Clean'),
+      maintenanceNote: roomPayload.maintenanceNote || '',
       pricesPerNight: roomPayload.pricePerNight,
       pricePerNight: roomPayload.pricePerNight,
       effectivePricePerNight: roomPayload.pricePerNight,
@@ -425,11 +557,16 @@ export class CloudHybridStore {
     if (!current) throw new AppError(404, `Room ${roomId} not found at ${hotelId}`, 'ROOM_NOT_FOUND');
 
     const nextPrice = updates.pricePerNight ?? updates.pricesPerNight ?? current.pricePerNight ?? current.pricesPerNight;
+    const nextHousekeeping = updates.housekeepingStatus
+      ? normalizeHousekeepingStatus(updates.housekeepingStatus)
+      : normalizeHousekeepingStatus(current.housekeepingStatus || 'Clean');
     const result = await col.findOneAndUpdate(
       { hotelId, roomId, version: current.version || 1 },
       {
         $set: {
           ...updates,
+          housekeepingStatus: nextHousekeeping,
+          maintenanceNote: updates.maintenanceNote !== undefined ? updates.maintenanceNote : (current.maintenanceNote || ''),
           pricePerNight: nextPrice,
           pricesPerNight: nextPrice,
           effectivePricePerNight: nextPrice,
@@ -504,9 +641,35 @@ export class CloudHybridStore {
   }
 
   async createReservationAtomic(payload, options = {}) {
+    if (payload.idempotencyKey) {
+      const cacheKey = `${payload.userId}:${payload.idempotencyKey}`;
+      const cachedId = this.idempotencyCache.get(cacheKey);
+      if (cachedId) {
+        const existing = await this.getReservation(cachedId);
+        if (existing) return { ...existing, idempotentReplay: true };
+      }
+      const { data: existingRow } = await this.supabaseAdmin
+        .from('reservations')
+        .select('*')
+        .eq('user_id', payload.userId)
+        .eq('idempotency_key', payload.idempotencyKey)
+        .maybeSingle()
+        .catch(() => ({ data: null }));
+      if (existingRow) {
+        return { ...mapReservationFromDb(existingRow), idempotentReplay: true };
+      }
+    }
+
     return withRoomLock(`${payload.hotelId}:${payload.roomId}`, async (lockWaitMs) => {
       if (typeof options.onLockAcquired === 'function') {
         options.onLockAcquired(lockWaitMs);
+      }
+      if (payload.idempotencyKey) {
+        const cachedId = this.idempotencyCache.get(`${payload.userId}:${payload.idempotencyKey}`);
+        if (cachedId) {
+          const existing = await this.getReservation(cachedId);
+          if (existing) return { ...existing, idempotentReplay: true };
+        }
       }
       const room = await this.getRoom(payload.hotelId, payload.roomId);
       if (!room) throw new AppError(404, `Room ${payload.roomId} not found at ${payload.hotelId}`, 'ROOM_NOT_FOUND');
@@ -563,7 +726,16 @@ export class CloudHybridStore {
         bookedRanges: nextBookedRanges
       }).catch(() => {});
 
-      return mapReservationFromDb(data);
+      const mapped = mapReservationFromDb(data);
+      if (payload.idempotencyKey) {
+        this.idempotencyCache.set(`${payload.userId}:${payload.idempotencyKey}`, mapped.reservationId);
+        await this.supabaseAdmin
+          .from('reservations')
+          .update({ idempotency_key: payload.idempotencyKey })
+          .eq('reservation_id', mapped.reservationId)
+          .then(() => {}, () => {});
+      }
+      return mapped;
     });
   }
 
@@ -574,6 +746,10 @@ export class CloudHybridStore {
     return withRoomLock(`${existing.hotelId}:${existing.roomId}`, async () => {
       if (nextStatus === 'CheckedIn' && existing.bookingStatus !== 'Confirmed') {
         throw new AppError(409, `Only Confirmed reservations can check in (current: ${existing.bookingStatus}).`, 'INVALID_TRANSITION');
+      }
+      const room = await this.getRoom(existing.hotelId, existing.roomId);
+      if (nextStatus === 'CheckedIn' && room?.roomStatus === 'Maintenance') {
+        throw new AppError(409, `Room ${existing.roomId} is under Maintenance and cannot accept check-ins.`, 'ROOM_UNDER_MAINTENANCE');
       }
       if (nextStatus === 'CheckedOut' && existing.bookingStatus !== 'CheckedIn') {
         throw new AppError(409, `Only CheckedIn reservations can check out (current: ${existing.bookingStatus}).`, 'INVALID_TRANSITION');
@@ -591,7 +767,6 @@ export class CloudHybridStore {
 
       if (error) throw new AppError(500, error.message, 'SUPABASE_ERROR');
 
-      const room = await this.getRoom(existing.hotelId, existing.roomId);
       if (room) {
         const filteredRanges = (room.bookedRanges || []).filter(
           (range) => range.reservationId !== reservationId
@@ -610,7 +785,7 @@ export class CloudHybridStore {
         } else if (nextStatus === 'CheckedOut') {
           const updatedRoom = await this.updateRoom(existing.hotelId, existing.roomId, {
             roomStatus: 'Available',
-            housekeepingStatus: 'Dirty',
+            housekeepingStatus: 'Needs Cleaning',
             bookedRanges: filteredRanges
           });
           await this.evaluateSavedStayAlerts(updatedRoom);
@@ -1080,8 +1255,17 @@ export class CloudHybridStore {
     }
     if (filters.hotelId && filters.hotelId !== 'ALL') items = items.filter((e) => e.hotelId === filters.hotelId);
     if (filters.eventType && filters.eventType !== 'ALL') items = items.filter((e) => e.eventType === filters.eventType);
+    if (filters.from) {
+      const fromMs = Date.parse(`${filters.from}T00:00:00.000Z`);
+      if (Number.isFinite(fromMs)) items = items.filter((e) => Date.parse(e.createdAt) >= fromMs);
+    }
+    if (filters.to) {
+      const toMs = Date.parse(`${filters.to}T23:59:59.999Z`);
+      if (Number.isFinite(toMs)) items = items.filter((e) => Date.parse(e.createdAt) <= toMs);
+    }
     items.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-    return items.slice(0, limit);
+    const offset = Math.max(0, Number(filters.offset || 0));
+    return items.slice(offset, offset + limit);
   }
 
   async recordTelemetry(event) {

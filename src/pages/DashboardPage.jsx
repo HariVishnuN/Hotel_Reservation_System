@@ -1,30 +1,55 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
-  Award,
   BedDouble,
   Bell,
   Building2,
-  CalendarCheck2,
+  Calendar,
+  Filter,
+  GitCompare,
   Heart,
   MapPin,
+  RotateCcw,
   Search,
   Sparkles,
   Star,
-  TrendingUp
+  X
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useRouter } from '../router/RouterContext.jsx';
+import { useToast } from '../context/ToastContext.jsx';
+import { apiRequest } from '../services/apiClient.js';
 import { getHotelImage } from '../data/media.js';
 import { Breadcrumbs } from '../components/Breadcrumbs.jsx';
 import { SmartImage } from '../components/SmartImage.jsx';
-import { KpiSkeletonGrid } from '../components/Skeletons.jsx';
+import { RoomCard } from '../components/RoomCard.jsx';
+import { RoomCardSkeletonGrid } from '../components/Skeletons.jsx';
 import { AnimatedNumber } from '../components/AnimatedNumber.jsx';
 import { ConciergeBar } from '../components/ConciergeBar.jsx';
 import { TiltSpotlightCard } from '../components/TiltSpotlightCard.jsx';
+import { RoomBookingWizardDrawer } from '../components/RoomBookingWizardDrawer.jsx';
+import { CompareRoomsModal } from '../components/CompareRoomsModal.jsx';
 
 const ZONES = ['ALL', 'South Zone', 'Central & East', 'North Goa', 'Western Coast', 'Heritage & Hills'];
-const STAY_CATEGORIES = ['ALL', 'Hotel', 'Inn', 'Heritage Hotel'];
+const STAY_CATEGORIES = ['ALL', 'Hotel', 'Inn', 'Heritage Hotel', 'Resort', 'Boutique'];
+const FACILITY_OPTIONS = [
+  'Wi-Fi',
+  'Ocean View',
+  'Workspace',
+  'Breakfast Included',
+  'Balcony',
+  'Mini Bar',
+  'Spa Access',
+  'Airport Shuttle',
+  'AC'
+];
+const VIBE_PRESETS = [
+  { id: 'coastal', label: 'Coastal & Beach', patch: { search: 'coastal', stayCategory: 'ALL' } },
+  { id: 'work', label: 'IT Corridor & Wi-Fi', patch: { facilities: ['Wi-Fi', 'Workspace'], search: '' } },
+  { id: 'heritage', label: 'Heritage & Palace', patch: { stayCategory: 'Heritage Hotel', search: '' } },
+  { id: 'family', label: 'Family 4+ Guests', patch: { minCapacity: '4', search: '' } },
+  { id: 'value', label: 'Under ₹200 / nt', patch: { maxPrice: '200', search: '' } }
+];
 
 export function DashboardPage({
   hotels,
@@ -32,40 +57,63 @@ export function DashboardPage({
   reservations,
   savedStays,
   filters,
+  prefillBooking,
+  onClearPrefillBooking,
   onUpdateFilters,
+  onResetFilters,
   onSelectRecommendation,
+  onBookingChanged,
   loading
 }) {
-  const { user, loyalty, isStaffOrAdmin } = useAuth();
-  const { navigate } = useRouter();
+  const { user, loyalty } = useAuth();
+  const { searchParams, navigate } = useRouter();
+  const { addToast } = useToast();
 
-  const [quickSearch, setQuickSearch] = useState(filters.search || '');
-  const [selectedZone, setSelectedZone] = useState(filters.zone || 'ALL');
-  const [selectedCategory, setSelectedCategory] = useState(filters.stayCategory || 'ALL');
-  const [selectedCityArea, setSelectedCityArea] = useState(filters.cityArea || 'ALL');
-  const [quickCheckIn, setQuickCheckIn] = useState(filters.checkIn);
-  const [quickCheckOut, setQuickCheckOut] = useState(filters.checkOut);
-  const [quickGuests, setQuickGuests] = useState(filters.minCapacity || '2');
+  const [selectedRoom, setSelectedRoom] = useState(null);
+  const [compareIds, setCompareIds] = useState([]);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [showFacilities, setShowFacilities] = useState(false);
 
-  const cityAreaOptions = useMemo(() => {
-    const unique = new Set();
-    hotels.forEach((h) => {
-      if (h.city) unique.add(h.city);
-      if (h.area) unique.add(h.area);
-    });
-    return ['ALL', ...Array.from(unique)];
-  }, [hotels]);
+  const urlHotelId = searchParams.get('hotelId');
+  useEffect(() => {
+    if (urlHotelId && urlHotelId !== filters.hotelId) {
+      onUpdateFilters({ hotelId: urlHotelId });
+    }
+  }, [urlHotelId, filters.hotelId, onUpdateFilters]);
+
+  useEffect(() => {
+    if (!prefillBooking || loading || rooms.length === 0) return;
+    const match = rooms.find(
+      (r) => r.hotelId === prefillBooking.hotelId && r.roomId === prefillBooking.roomId
+    );
+    if (match) {
+      setSelectedRoom(match);
+      onClearPrefillBooking?.();
+    }
+  }, [prefillBooking, rooms, loading, onClearPrefillBooking]);
+
+  const savedSet = useMemo(
+    () => new Set((savedStays || []).map((s) => `${s.hotelId}:${s.roomId}`)),
+    [savedStays]
+  );
+
+  const savedAlerts = useMemo(
+    () => (savedStays || []).filter((s) => Boolean(s.lastAlertMessage)),
+    [savedStays]
+  );
+
+  const hasValidDates = Boolean(filters.checkIn && filters.checkOut && filters.checkOut > filters.checkIn);
+  const nightsCount = hasValidDates
+    ? Math.round((Date.parse(`${filters.checkOut}T00:00:00Z`) - Date.parse(`${filters.checkIn}T00:00:00Z`)) / 86400000)
+    : 1;
 
   const metrics = useMemo(() => {
     const totalRooms = hotels.reduce((sum, h) => sum + (h.occupancy?.totalRooms || 0), 0);
     const availableRooms = hotels.reduce((sum, h) => sum + (h.occupancy?.availableCount || 0), 0);
-    const avgOccupancy = hotels.length
-      ? Math.round(hotels.reduce((sum, h) => sum + (h.occupancy?.occupancyPercent || 0), 0) / hotels.length)
-      : 0;
     const activeBookings = reservations.filter(
       (r) => r.bookingStatus === 'Confirmed' || r.bookingStatus === 'CheckedIn'
     ).length;
-    return { totalRooms, availableRooms, avgOccupancy, activeBookings };
+    return { totalRooms, availableRooms, activeBookings };
   }, [hotels, reservations]);
 
   const minPriceByHotel = useMemo(() => {
@@ -80,446 +128,574 @@ export function DashboardPage({
   }, [rooms]);
 
   const visibleHotels = useMemo(() => {
-    let list = hotels;
-    if (selectedZone !== 'ALL') {
-      list = list.filter((h) => h.zone === selectedZone);
+    if (filters.zone && filters.zone !== 'ALL') {
+      return hotels.filter((h) => h.zone === filters.zone);
     }
-    if (selectedCategory !== 'ALL') {
-      list = list.filter((h) => (h.stayCategory || 'Hotel') === selectedCategory);
-    }
-    if (selectedCityArea !== 'ALL') {
-      const areaNeedle = selectedCityArea.toLowerCase();
-      list = list.filter((h) => `${h.city} ${h.area}`.toLowerCase().includes(areaNeedle));
-    }
-    if (quickSearch.trim()) {
-      const q = quickSearch.trim().toLowerCase();
-      list = list.filter((h) =>
-        `${h.hotelId} ${h.name} ${h.stayCategory} ${h.city} ${h.area} ${h.zone} ${h.address} ${h.landmark || h.nearbyLandmarks}`
-          .toLowerCase()
-          .includes(q)
-      );
+    return hotels;
+  }, [hotels, filters.zone]);
+
+  const sortedRooms = useMemo(() => {
+    const list = [...rooms];
+    if (filters.sortBy === 'price_asc') {
+      list.sort((a, b) => a.effectivePricePerNight - b.effectivePricePerNight);
+    } else if (filters.sortBy === 'price_desc') {
+      list.sort((a, b) => b.effectivePricePerNight - a.effectivePricePerNight);
+    } else {
+      list.sort((a, b) => {
+        if (a.isAvailableForDates !== b.isAvailableForDates) return a.isAvailableForDates ? -1 : 1;
+        return a.effectivePricePerNight - b.effectivePricePerNight;
+      });
     }
     return list;
-  }, [hotels, selectedZone, selectedCategory, selectedCityArea, quickSearch]);
+  }, [rooms, filters.sortBy]);
 
-  const savedAlerts = useMemo(
-    () => (savedStays || []).filter((s) => s.lastAlertMessage),
-    [savedStays]
+  const comparedRooms = useMemo(
+    () => sortedRooms.filter((r) => compareIds.includes(`${r.hotelId}:${r.roomId}`)),
+    [sortedRooms, compareIds]
   );
 
-  const handleQuickExploreSubmit = (e) => {
-    e.preventDefault();
-    onUpdateFilters({
-      search: quickSearch.trim(),
-      zone: selectedZone,
-      stayCategory: selectedCategory,
-      cityArea: selectedCityArea,
-      hotelId: 'ALL',
-      checkIn: quickCheckIn,
-      checkOut: quickCheckOut,
-      minCapacity: quickGuests
+  const handleToggleSave = async (room) => {
+    const key = `${room.hotelId}:${room.roomId}`;
+    const baseRate = room.pricesPerNight ?? room.pricePerNight;
+    try {
+      if (savedSet.has(key)) {
+        await apiRequest(`/api/saved-stays/${room.hotelId}/${room.roomId}`, { method: 'DELETE' });
+        addToast(`Removed ${room.roomId} from Watched Shortlist.`, { type: 'info' });
+      } else {
+        await apiRequest('/api/saved-stays', {
+          method: 'POST',
+          body: {
+            hotelId: room.hotelId,
+            roomId: room.roomId,
+            targetMaxPrice: Math.max(50, Math.round(baseRate * 0.95)),
+            alertOnPriceDrop: true,
+            alertOnAvailable: true
+          }
+        });
+        addToast(`Watching ${room.title}. Price-drop & availability alerts enabled.`, { title: 'Shortlist Active' });
+      }
+      onBookingChanged();
+    } catch (err) {
+      addToast(err.message, { type: 'error' });
+    }
+  };
+
+  const handleToggleCompare = (room) => {
+    const key = `${room.hotelId}:${room.roomId}`;
+    setCompareIds((prev) => {
+      if (prev.includes(key)) return prev.filter((item) => item !== key);
+      if (prev.length >= 3) {
+        addToast('Compare up to 3 rooms side-by-side at once.', { type: 'info' });
+        return prev;
+      }
+      return [...prev, key];
     });
-    navigate('/rooms');
+  };
+
+  const handleJoinWaitlist = async (room) => {
+    if (!hasValidDates) {
+      addToast('Select valid check-in and check-out dates first.', { type: 'warning' });
+      return;
+    }
+    try {
+      const res = await apiRequest('/api/waitlist', {
+        method: 'POST',
+        body: {
+          hotelId: room.hotelId,
+          roomId: room.roomId,
+          roomType: room.roomType,
+          checkInDate: filters.checkIn,
+          checkOutDate: filters.checkOut
+        }
+      });
+      addToast(`Waitlist alert ${res.entry.waitlistId} registered for ${room.roomId}.`, {
+        type: 'info',
+        title: 'Waitlist Joined'
+      });
+      onBookingChanged();
+    } catch (err) {
+      addToast(err.message, { type: 'error', title: 'Waitlist Error' });
+    }
+  };
+
+  const handleSelectProperty = (hotelId) => {
+    onUpdateFilters({ hotelId });
+    apiRequest(`/api/hotels/${hotelId}/view`, { method: 'POST' }).catch(() => {});
+    document.getElementById('explorer-rooms-grid')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const toggleFacility = (facility) => {
+    const exists = filters.facilities.includes(facility);
+    onUpdateFilters({
+      facilities: exists
+        ? filters.facilities.filter((f) => f !== facility)
+        : [...filters.facilities, facility]
+    });
   };
 
   return (
-    <div className="page-transition">
-      <Breadcrumbs items={[{ label: 'Cloud Overview & Zone Hubs' }]} />
+    <div className="page-transition" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+      <Breadcrumbs items={[{ label: 'Explore & AI Concierge' }]} />
 
-      <div className="hero-banner hero-editorial">
-        <div>
-          <div className="hero-eyebrow">
-            <Sparkles size={13} />
-            <span>Welcome back, {user?.fullName}</span>
+      <section className="hero-banner">
+        <div className="hero-content">
+          <div className="hero-kicker">
+            <Sparkles size={14} />
+            <span>AetherStay Cloud • Traveler Discovery</span>
           </div>
-          <h1 className="hero-title">Multi-Zone Hotels, Inns & Heritage Stays</h1>
+          <h1 className="hero-title">
+            Welcome, {user?.fullName?.split(' ')[0] || 'Traveler'}
+          </h1>
           <p className="hero-subtitle">
-            Explore {hotels.length} curated properties and {metrics.totalRooms} live rooms across Chennai ECR/OMR, Bengaluru Indiranagar/Whitefield, North Goa, Mumbai Marine Drive, Mysuru & Ooty.
+            Discover curated hotels, inns, and heritage retreats across India with live dynamic INR pricing, atomic booking protection, and digital Express Check-In passes.
           </p>
-        </div>
 
-        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-          <button type="button" className="btn btn-primary" onClick={() => navigate('/rooms')}>
-            <BedDouble size={16} />
-            <span>Explore All Rooms</span>
-          </button>
-          <button type="button" className="btn btn-secondary" onClick={() => navigate('/bookings')}>
-            <CalendarCheck2 size={16} />
-            <span>My Digital Passes</span>
-          </button>
+          <div className="quick-book-bar" style={{ marginTop: '16px' }}>
+            <div className="field">
+              <label htmlFor="dash-checkin">Check-in</label>
+              <input
+                id="dash-checkin"
+                className="input"
+                type="date"
+                value={filters.checkIn}
+                onChange={(e) => onUpdateFilters({ checkIn: e.target.value })}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="dash-checkout">Check-out</label>
+              <input
+                id="dash-checkout"
+                className="input"
+                type="date"
+                min={filters.checkIn || undefined}
+                value={filters.checkOut}
+                onChange={(e) => onUpdateFilters({ checkOut: e.target.value })}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="dash-guests">Guests</label>
+              <select
+                id="dash-guests"
+                className="select"
+                value={filters.minCapacity}
+                onChange={(e) => onUpdateFilters({ minCapacity: e.target.value })}
+              >
+                <option value="">Any</option>
+                <option value="1">1+ Guest</option>
+                <option value="2">2+ Guests</option>
+                <option value="3">3+ Guests</option>
+                <option value="4">4+ Guests</option>
+                <option value="6">6+ Guests</option>
+              </select>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'flex-end', gap: '8px' }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => document.getElementById('explorer-rooms-grid')?.scrollIntoView({ behavior: 'smooth' })}
+              >
+                <span>Browse Rooms</span>
+                <ArrowRight size={15} />
+              </button>
+            </div>
+          </div>
+
+          <div className="hero-actions" style={{ marginTop: '14px' }}>
+            <span className="facility-pill" style={{ background: 'rgba(255,255,255,0.9)' }}>
+              <strong>{hotels.length}</strong> Published Properties • <strong>{metrics.availableRooms}</strong>/{metrics.totalRooms} Open Rooms
+            </span>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => navigate('/my-stays')}>
+              <span>My Stays ({metrics.activeBookings} Active)</span>
+            </button>
+            {loyalty && (
+              <span className="facility-pill" style={{ background: 'var(--aura-mint)', color: '#0f766e', fontWeight: 700 }}>
+                {loyalty.tier} • <AnimatedNumber value={loyalty.points} /> pts
+              </span>
+            )}
+          </div>
         </div>
-      </div>
+      </section>
 
       <ConciergeBar
-        checkIn={quickCheckIn}
-        checkOut={quickCheckOut}
-        guests={quickGuests}
-        onSelectRecommendation={(rec) =>
-          onSelectRecommendation?.({
-            hotelId: rec.hotelId,
-            roomId: rec.roomId,
-            guestsCount: Number(quickGuests || 2),
-            checkIn: quickCheckIn,
-            checkOut: quickCheckOut
-          })
-        }
+        checkIn={filters.checkIn}
+        checkOut={filters.checkOut}
+        guests={Number(filters.minCapacity || 2)}
+        onSelectRecommendation={onSelectRecommendation}
       />
 
-      <form onSubmit={handleQuickExploreSubmit} className="card glass-panel filter-panel" style={{ marginBottom: '22px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '10px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700 }}>
-            <Search size={17} color="#0d9488" />
-            <span>Zone-Wise Filter & Smart Search</span>
-          </div>
-          <div className="chip-group">
-            {ZONES.map((z) => (
-              <button
-                key={z}
-                type="button"
-                className={`filter-chip ${selectedZone === z ? 'selected' : ''}`}
-                onClick={() => setSelectedZone(z)}
-              >
-                {z === 'ALL' ? 'All Zones' : z}
-              </button>
-            ))}
-          </div>
+      {savedAlerts.length > 0 && (
+        <div
+          className="card spotlight-card"
+          style={{
+            padding: '12px 16px',
+            background: 'var(--bg-emerald-soft)',
+            borderColor: '#a7f3d0',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '10px',
+            flexWrap: 'wrap'
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', color: '#047857', fontWeight: 600, fontSize: '0.86rem' }}>
+            <Bell size={15} />
+            <span>{savedAlerts.length} watched stay alert(s): {savedAlerts[0].lastAlertMessage}</span>
+          </span>
+          <button type="button" className="btn btn-sky btn-sm" onClick={() => navigate('/my-stays')}>
+            View Watched Stays
+          </button>
         </div>
+      )}
 
-        <div className="chip-group" style={{ marginBottom: '14px' }}>
-          {STAY_CATEGORIES.map((cat) => (
+      <div className="card filter-panel">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <Sparkles size={15} color="#0f766e" />
+            <strong style={{ fontSize: '0.92rem' }}>Quick Vibes</strong>
+            <div className="chip-group">
+              {VIBE_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="filter-chip"
+                  onClick={() => onUpdateFilters(preset.patch)}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
             <button
-              key={cat}
               type="button"
-              className={`filter-chip ${selectedCategory === cat ? 'selected' : ''}`}
-              onClick={() => setSelectedCategory(cat)}
+              className="btn btn-secondary btn-sm"
+              onClick={() => setShowFacilities((prev) => !prev)}
             >
-              {cat === 'ALL' ? 'All Stay Categories' : cat}
+              <Filter size={14} />
+              <span>{showFacilities ? 'Hide Amenities' : 'Amenities Filter'}</span>
             </button>
-          ))}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onResetFilters}>
+              <RotateCcw size={14} />
+              <span>Reset All</span>
+            </button>
+          </div>
         </div>
 
         <div className="filter-grid">
           <div className="field">
-            <label htmlFor="ov-search">Landmark, Property, or Keyword</label>
-            <input
-              id="ov-search"
-              className="input"
-              type="text"
-              placeholder="ECR, ITPL, Assagao, Ooty..."
-              value={quickSearch}
-              onChange={(e) => setQuickSearch(e.target.value)}
-            />
+            <label htmlFor="flt-search">Search City, Hotel or Amenity</label>
+            <div className="input-with-icon">
+              <input
+                id="flt-search"
+                className="input"
+                type="text"
+                placeholder="Chennai, Goa, Ocean View..."
+                value={filters.search}
+                onChange={(e) => onUpdateFilters({ search: e.target.value })}
+              />
+              <Search size={15} style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
+            </div>
           </div>
 
           <div className="field">
-            <label htmlFor="ov-cityarea">City / Area</label>
+            <label htmlFor="flt-hotel">Property</label>
             <select
-              id="ov-cityarea"
+              id="flt-hotel"
               className="select"
-              value={selectedCityArea}
-              onChange={(e) => setSelectedCityArea(e.target.value)}
+              value={filters.hotelId}
+              onChange={(e) => onUpdateFilters({ hotelId: e.target.value })}
             >
-              {cityAreaOptions.map((opt) => (
-                <option key={opt} value={opt}>
-                  {opt === 'ALL' ? 'All Cities & Areas' : opt}
+              <option value="ALL">All Published Properties ({hotels.length})</option>
+              {hotels.map((h) => (
+                <option key={h.hotelId} value={h.hotelId}>
+                  {h.name} ({h.city})
                 </option>
               ))}
             </select>
           </div>
 
           <div className="field">
-            <label htmlFor="ov-checkin">Check-in</label>
-            <input
-              id="ov-checkin"
-              className="input"
-              type="date"
-              value={quickCheckIn}
-              onChange={(e) => setQuickCheckIn(e.target.value)}
-            />
-          </div>
-
-          <div className="field">
-            <label htmlFor="ov-checkout">Check-out</label>
-            <input
-              id="ov-checkout"
-              className="input"
-              type="date"
-              min={quickCheckIn || undefined}
-              value={quickCheckOut}
-              onChange={(e) => setQuickCheckOut(e.target.value)}
-            />
-          </div>
-
-          <div className="field">
-            <label htmlFor="ov-guests">Guests</label>
+            <label htmlFor="flt-zone">Zone</label>
             <select
-              id="ov-guests"
+              id="flt-zone"
               className="select"
-              value={quickGuests}
-              onChange={(e) => setQuickGuests(e.target.value)}
+              value={filters.zone}
+              onChange={(e) => onUpdateFilters({ zone: e.target.value })}
             >
-              <option value="">Any</option>
-              <option value="1">1+ Guest</option>
-              <option value="2">2+ Guests</option>
-              <option value="3">3+ Guests</option>
-              <option value="4">4+ Guests</option>
+              {ZONES.map((z) => (
+                <option key={z} value={z}>{z === 'ALL' ? 'All Zones' : z}</option>
+              ))}
             </select>
           </div>
 
-          <button type="submit" className="btn btn-primary" style={{ height: '40px' }}>
-            <Search size={15} />
-            <span>Search Rooms</span>
-          </button>
-        </div>
-      </form>
-
-      {loading && hotels.length === 0 ? (
-        <KpiSkeletonGrid count={4} />
-      ) : (
-        <div className="kpi-grid">
-          <div className="card spotlight-card kpi-card stagger-reveal" style={{ '--stagger-index': 0 }}>
-            <div className="kpi-label">
-              <span>Properties Online</span>
-              <Building2 size={15} color="#0d9488" />
-            </div>
-            <div className="kpi-value">
-              <AnimatedNumber value={hotels.length} /> Stays
-            </div>
-            <div className="kpi-sub">Hotels, Inns & Heritage Hotels</div>
+          <div className="field">
+            <label htmlFor="flt-category">Category</label>
+            <select
+              id="flt-category"
+              className="select"
+              value={filters.stayCategory}
+              onChange={(e) => onUpdateFilters({ stayCategory: e.target.value })}
+            >
+              {STAY_CATEGORIES.map((c) => (
+                <option key={c} value={c}>{c === 'ALL' ? 'All Categories' : c}</option>
+              ))}
+            </select>
           </div>
 
-          <div className="card spotlight-card kpi-card stagger-reveal" style={{ '--stagger-index': 1 }}>
-            <div className="kpi-label">
-              <span>Available Rooms</span>
-              <BedDouble size={15} color="#0284c7" />
-            </div>
-            <div className="kpi-value">
-              <AnimatedNumber value={metrics.availableRooms} />{' '}
-              <span style={{ fontSize: '0.95rem', color: 'var(--text-muted)' }}>/ {metrics.totalRooms}</span>
-            </div>
-            <div className="kpi-sub">Real-time MongoDB inventory</div>
+          <div className="field">
+            <label htmlFor="flt-min-price">Min ₹ / night</label>
+            <input
+              id="flt-min-price"
+              className="input mono"
+              type="number"
+              min="0"
+              max="500000"
+              placeholder="e.g. 80"
+              value={filters.minPrice}
+              onChange={(e) => onUpdateFilters({ minPrice: e.target.value })}
+            />
           </div>
 
-          <div className="card spotlight-card kpi-card stagger-reveal" style={{ '--stagger-index': 2 }}>
-            <div className="kpi-label">
-              <span>Live Occupancy</span>
-              <TrendingUp size={15} color="#0d9488" />
-            </div>
-            <div className="kpi-value">
-              <AnimatedNumber value={metrics.avgOccupancy} suffix="%" />
-            </div>
-            <div className="kpi-sub">Feeds dynamic demand pricing</div>
+          <div className="field">
+            <label htmlFor="flt-max-price">Max ₹ / night</label>
+            <input
+              id="flt-max-price"
+              className="input mono"
+              type="number"
+              min="0"
+              max="500000"
+              placeholder="e.g. 4500"
+              value={filters.maxPrice}
+              onChange={(e) => onUpdateFilters({ maxPrice: e.target.value })}
+            />
           </div>
 
-          <div className="card spotlight-card kpi-card stagger-reveal" style={{ '--stagger-index': 3 }}>
-            <div className="kpi-label">
-              <span>Active Bookings</span>
-              <CalendarCheck2 size={15} color="#0284c7" />
-            </div>
-            <div className="kpi-value">
-              <AnimatedNumber value={metrics.activeBookings} />
-            </div>
-            <div className="kpi-sub">
-              {isStaffOrAdmin ? 'Network Confirmed & CheckedIn' : 'Your active confirmed stays'}
-            </div>
+          <div className="field">
+            <label htmlFor="flt-sort">Sort Results</label>
+            <select
+              id="flt-sort"
+              className="select"
+              value={filters.sortBy}
+              onChange={(e) => onUpdateFilters({ sortBy: e.target.value })}
+            >
+              <option value="recommended">Recommended</option>
+              <option value="price_asc">Price: Low to High</option>
+              <option value="price_desc">Price: High to Low</option>
+            </select>
           </div>
         </div>
-      )}
 
-      {(loyalty || (savedStays && savedStays.length > 0)) && (
-        <div className="console-grid" style={{ marginBottom: '24px' }}>
-          {loyalty && (
-            <div className="card glass-panel spotlight-card panel-card" style={{ background: 'linear-gradient(135deg, rgba(255,255,255,0.9) 0%, rgba(204,251,241,0.45) 100%)' }}>
-              <div className="panel-title">
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Award size={18} color="#0d9488" />
-                  <span>Cloud Member Tier: {loyalty.tier}</span>
-                </div>
-                <span className="room-id-tag">
-                  <AnimatedNumber value={loyalty.points} /> pts
-                </span>
-              </div>
-              <div style={{ fontSize: '0.83rem', color: 'var(--text-secondary)', marginBottom: '8px' }}>
-                {loyalty.nextTier
-                  ? `${loyalty.pointsToNext} points to unlock ${loyalty.nextTier} (${loyalty.pendingPoints} pts pending from active stays)`
-                  : 'Top tier unlocked — maximum member privileges active!'}
-              </div>
-              <div className="bar-track" style={{ marginBottom: '12px' }}>
-                <div className="bar-fill" style={{ width: `${Math.max(8, loyalty.progressPercent)}%` }} />
-              </div>
-              <div className="chip-group">
-                {loyalty.perks.map((perk) => (
-                  <span key={perk} className="facility-pill" style={{ background: '#ffffff', border: '1px solid var(--accent-teal-border)' }}>
-                    {perk}
-                  </span>
-                ))}
-              </div>
+        {showFacilities && (
+          <div className="facilities-strip" style={{ marginTop: '12px' }}>
+            <div className="chip-group">
+              {FACILITY_OPTIONS.map((fac) => (
+                <button
+                  key={fac}
+                  type="button"
+                  className={`filter-chip ${filters.facilities.includes(fac) ? 'selected' : ''}`}
+                  onClick={() => toggleFacility(fac)}
+                >
+                  {fac}
+                </button>
+              ))}
             </div>
-          )}
-
-          <div className="card glass-panel spotlight-card panel-card" style={{ background: 'linear-gradient(135deg, rgba(255,255,255,0.9) 0%, rgba(224,242,254,0.45) 55%, rgba(237,233,254,0.35) 100%)' }}>
-            <div className="panel-title">
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Heart size={17} color="#e11d48" />
-                <span>Saved Stays & Price/Availability Alerts</span>
-              </div>
-              <span className="room-id-tag">{savedStays?.length || 0} Saved</span>
-            </div>
-            {(!savedStays || savedStays.length === 0) ? (
-              <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
-                Tap the heart icon on any room in the Explorer to shortlist stays and receive automatic price-drop or availability alerts.
-              </p>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                {savedAlerts.length > 0 && (
-                  <div style={{ padding: '8px 11px', borderRadius: '10px', background: 'var(--bg-emerald-soft)', color: '#047857', fontSize: '0.8rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <Bell size={14} />
-                    <span>{savedAlerts.length} shortlisted stay alert(s) triggered!</span>
-                  </div>
-                )}
-                {savedStays.slice(0, 3).map((s) => (
-                  <div
-                    key={`${s.hotelId}-${s.roomId}`}
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: '10px',
-                      padding: '8px 12px',
-                      borderRadius: '10px',
-                      background: '#ffffff',
-                      border: '1px solid var(--border-light)'
-                    }}
-                  >
-                    <div>
-                      <div style={{ fontWeight: 600, fontSize: '0.86rem' }}>
-                        {s.roomTitle} ({s.hotelCity})
-                      </div>
-                      <div style={{ fontSize: '0.76rem', color: s.lastAlertMessage ? '#059669' : 'var(--text-muted)' }}>
-                        {s.lastAlertMessage || `₹${s.currentPricePerNight}/night • ${s.roomStatus}`}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-sky btn-sm"
-                      onClick={() => {
-                        onUpdateFilters({ hotelId: s.hotelId, zone: 'ALL', stayCategory: 'ALL', cityArea: 'ALL' });
-                        navigate(`/rooms?hotelId=${encodeURIComponent(s.hotelId)}`);
-                      }}
-                    >
-                      View
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem', fontWeight: 500, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={filters.availableOnly}
+                onChange={(e) => onUpdateFilters({ availableOnly: e.target.checked })}
+              />
+              <span>Instant available dates only</span>
+            </label>
           </div>
-        </div>
-      )}
-
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '8px' }}>
-        <h2 style={{ fontSize: '1.25rem' }}>
-          {selectedZone === 'ALL' ? 'Signature Hotels, Inns & Heritage Hubs' : `${selectedZone} Properties`}
-        </h2>
-        <span style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>
-          Showing {visibleHotels.length} of {hotels.length} properties
-        </span>
+        )}
       </div>
 
-      <div className="property-hub-grid">
-        {visibleHotels.map((hotel, idx) => {
-          const occ = hotel.occupancy?.occupancyPercent ?? 0;
-          const startingPrice = minPriceByHotel.get(hotel.hotelId);
+      <section id="explorer-rooms-grid" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+          <h2 style={{ fontSize: '1.22rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <BedDouble size={18} color="#0f766e" />
+            <span>Available Suites & Rooms ({sortedRooms.length})</span>
+          </h2>
+          {!hasValidDates && (
+            <span style={{ fontSize: '0.82rem', color: '#b45309', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+              <Calendar size={14} />
+              <span>Select valid check-in & check-out dates for full GST stay pricing.</span>
+            </span>
+          )}
+        </div>
 
-          return (
-            <TiltSpotlightCard
-              key={hotel.hotelId}
-              as="article"
-              className="card glass-panel property-hub-card stagger-reveal"
-              style={{ '--stagger-index': idx }}
-            >
-              <div className="property-hub-media aspect-16-10">
-                <SmartImage
-                  src={getHotelImage(hotel.hotelId)}
-                  alt={`${hotel.name} exterior`}
-                  fallbackTitle={hotel.name}
-                  className="ken-burns-img"
+        {loading ? (
+          <RoomCardSkeletonGrid count={6} />
+        ) : sortedRooms.length === 0 ? (
+          <div className="card empty-state" style={{ padding: '44px 20px' }}>
+            <Search size={34} color="#94a3b8" />
+            <h3>No rooms match your current filters</h3>
+            <p style={{ maxWidth: '460px', fontSize: '0.86rem' }}>
+              Try adjusting your price ceiling, switching zones, or clearing amenity requirements.
+            </p>
+            <button type="button" className="btn btn-primary btn-sm" onClick={onResetFilters}>
+              <RotateCcw size={14} />
+              <span>Reset All Filters</span>
+            </button>
+          </div>
+        ) : (
+          <div className="rooms-grid">
+            {sortedRooms.map((room, idx) => {
+              const key = `${room.hotelId}:${room.roomId}`;
+              return (
+                <RoomCard
+                  key={key}
+                  room={room}
+                  index={idx}
+                  hasDateRange={hasValidDates}
+                  isSaved={savedSet.has(key)}
+                  isCompared={compareIds.includes(key)}
+                  onToggleSave={handleToggleSave}
+                  onToggleCompare={handleToggleCompare}
+                  onReserve={(r) => setSelectedRoom(r)}
+                  onJoinWaitlist={handleJoinWaitlist}
                 />
-                <div className="media-overlay-badge">
-                  <span className="room-id-tag">
-                    {hotel.hotelId} • {hotel.stayCategory || 'Hotel'}
-                  </span>
-                  <span className={`pricing-badge ${hotel.dynamicPricingStatus?.tier || 'standard'}`} style={{ background: 'rgba(255,255,255,0.94)' }}>
-                    <Sparkles size={11} />
-                    <span>{hotel.dynamicPricingStatus?.label}</span>
-                  </span>
-                </div>
-              </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
-              <div style={{ padding: '18px 20px 20px', display: 'flex', flexDirection: 'column', gap: '11px', flex: 1 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px' }}>
+      <section style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+          <h2 style={{ fontSize: '1.22rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Building2 size={18} color="#0284c7" />
+            <span>Featured Hotels, Inns & Heritage Hubs ({visibleHotels.length})</span>
+          </h2>
+          {filters.hotelId !== 'ALL' && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => onUpdateFilters({ hotelId: 'ALL' })}>
+              Show All Properties
+            </button>
+          )}
+        </div>
+
+        <div className="property-hub-grid">
+          {visibleHotels.map((hotel, idx) => {
+            const occ = hotel.occupancy?.occupancyPercent ?? 0;
+            const startingPrice = minPriceByHotel.get(hotel.hotelId);
+            return (
+              <TiltSpotlightCard
+                key={hotel.hotelId}
+                as="article"
+                className="card glass-panel property-hub-card stagger-reveal"
+                style={{ '--stagger-index': idx }}
+              >
+                <div className="property-hub-media aspect-16-10">
+                  <SmartImage
+                    src={hotel.heroImageUrl || getHotelImage(hotel.hotelId)}
+                    alt={`${hotel.name} exterior`}
+                    fallbackTitle={hotel.name}
+                    className="ken-burns-img"
+                  />
+                  <div className="media-overlay-badge">
+                    <span className="room-id-tag">{hotel.stayCategory || 'Hotel'}</span>
+                    <span className="status-badge status-available">
+                      <Star size={12} />
+                      <span>{hotel.starRating}</span>
+                    </span>
+                  </div>
+                </div>
+
+                <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: '10px', flex: 1 }}>
                   <div>
-                    <div style={{ fontSize: '0.73rem', fontWeight: 700, color: 'var(--accent-teal-hover)', marginBottom: '3px' }}>
-                      {hotel.zone} • {hotel.area}
+                    <div style={{ fontSize: '0.73rem', fontWeight: 700, color: 'var(--accent-teal-hover)' }}>
+                      {hotel.zone} • {hotel.city}
                     </div>
-                    <h3 style={{ fontSize: '1.08rem', fontWeight: 700 }}>{hotel.name}</h3>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.81rem', color: 'var(--text-muted)', marginTop: '2px' }}>
-                      <MapPin size={13} color="#0d9488" />
+                    <h3 style={{ fontSize: '1.05rem', fontWeight: 700 }}>{hotel.name}</h3>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.79rem', color: 'var(--text-muted)', marginTop: '2px' }}>
+                      <MapPin size={12} color="#0d9488" />
                       <span>{hotel.address}</span>
                     </div>
                   </div>
-                  <span className="status-badge status-available">
-                    <Star size={12} />
-                    <span>{hotel.starRating}</span>
-                  </span>
-                </div>
 
-                {(hotel.landmark || hotel.nearbyLandmarks) && (
-                  <div style={{ fontSize: '0.77rem', color: 'var(--accent-sky-hover)', fontWeight: 500 }}>
-                    {hotel.landmark || hotel.nearbyLandmarks}
-                  </div>
-                )}
-
-                <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '6px' }}>
-                    <span>
-                      Occupancy: <strong>{occ}%</strong>
-                    </span>
-                    <span>
-                      <strong>{hotel.occupancy?.availableCount ?? 0}</strong> of {hotel.occupancy?.totalRooms ?? 0} rooms open
-                    </span>
-                  </div>
-                  <div className="bar-track">
-                    <div className="bar-fill" style={{ width: `${Math.max(8, occ)}%` }} />
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: '10px', borderTop: '1px dashed var(--border-light)' }}>
-                  <div>
-                    <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>Starting Tonight</div>
-                    <div style={{ fontFamily: 'var(--font-display)', fontWeight: 800, fontSize: '1.18rem' }}>
-                      {startingPrice ? <AnimatedNumber value={startingPrice} prefix="₹" /> : '—'}{' '}
-                      <span style={{ fontSize: '0.78rem', fontWeight: 500, color: 'var(--text-muted)' }}>/ night</span>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: '10px', borderTop: '1px dashed var(--border-light)' }}>
+                    <div className="tabular-nums">
+                      <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'block' }}>Starting Tonight · {occ}% Occ</span>
+                      <strong className="mono" style={{ fontSize: '1.08rem' }}>
+                        {startingPrice ? `₹${startingPrice}` : 'View Rooms'}
+                      </strong>
                     </div>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => handleSelectProperty(hotel.hotelId)}
+                    >
+                      <span>View Property</span>
+                      <ArrowRight size={14} />
+                    </button>
                   </div>
-
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() => {
-                      onUpdateFilters({ hotelId: hotel.hotelId, zone: 'ALL', stayCategory: 'ALL', cityArea: 'ALL', search: '' });
-                      navigate(`/rooms?hotelId=${encodeURIComponent(hotel.hotelId)}`);
-                    }}
-                  >
-                    <span>Explore Property</span>
-                    <ArrowRight size={15} />
-                  </button>
                 </div>
-              </div>
-            </TiltSpotlightCard>
-          );
-        })}
-      </div>
+              </TiltSpotlightCard>
+            );
+          })}
+        </div>
+      </section>
+
+      {(comparedRooms.length > 0 || savedStays.length > 0) && (
+        <div className="compare-tray">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            {comparedRooms.length > 0 ? (
+              <>
+                <GitCompare size={17} color="#0d9488" />
+                <strong>{comparedRooms.length} room(s) selected for comparison</strong>
+              </>
+            ) : (
+              <>
+                <Heart size={16} color="#e11d48" />
+                <strong>{savedStays.length} watched stay alert(s) active</strong>
+              </>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            {comparedRooms.length > 0 && (
+              <>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setCompareIds([])}>
+                  <X size={14} />
+                  <span>Clear Compare</span>
+                </button>
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => setCompareOpen(true)}>
+                  Compare Side-by-Side
+                </button>
+              </>
+            )}
+            <button type="button" className="btn btn-sky btn-sm" onClick={() => navigate('/my-stays')}>
+              My Shortlist & Stays
+            </button>
+          </div>
+        </div>
+      )}
+
+      {compareOpen && (
+        <CompareRoomsModal
+          rooms={comparedRooms}
+          nights={nightsCount}
+          onClose={() => setCompareOpen(false)}
+          onSelectRoom={(room) => setSelectedRoom(room)}
+        />
+      )}
+
+      <RoomBookingWizardDrawer
+        room={selectedRoom}
+        initialCheckIn={filters.checkIn}
+        initialCheckOut={filters.checkOut}
+        initialGuests={prefillBooking?.guestsCount || Number(filters.minCapacity || 2)}
+        initialRequests={prefillBooking?.specialRequests}
+        isSaved={selectedRoom ? savedSet.has(`${selectedRoom.hotelId}:${selectedRoom.roomId}`) : false}
+        onToggleSave={handleToggleSave}
+        onClose={() => setSelectedRoom(null)}
+        onSuccess={onBookingChanged}
+        onNavigateBookings={() => navigate('/my-stays')}
+      />
     </div>
   );
 }

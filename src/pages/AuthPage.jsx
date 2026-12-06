@@ -117,7 +117,7 @@ export function AuthPage({ onAuthenticated }) {
       });
       if (res.accessToken && !res.otpRequired) {
         addToast('Account verified and activated.', { title: 'Welcome to AetherStay Cloud' });
-        onAuthenticated();
+        onAuthenticated(res.user);
         return;
       }
       openOtpStage(res, 'signup');
@@ -188,7 +188,7 @@ export function AuthPage({ onAuthenticated }) {
       addToast(`Email verified! Signed in as ${res.user.fullName} (${res.user.role.toUpperCase()}).`, {
         title: 'Authenticated'
       });
-      onAuthenticated();
+      onAuthenticated(res.user);
     } catch (err) {
       setOtpShakeKey((prev) => prev + 1);
       addToast(err.message, { type: 'error', title: 'OTP Verification Failed' });
@@ -238,7 +238,7 @@ export function AuthPage({ onAuthenticated }) {
       addToast(`Welcome back, ${res.user.fullName} (${res.user.role.toUpperCase()}).`, {
         title: 'Signed In'
       });
-      onAuthenticated();
+      onAuthenticated(res.user);
     } catch (err) {
       if (err.code === 'EMAIL_NOT_VERIFIED') {
         addToast('Email verification pending. Enter or resend the 6-digit OTP sent to your email.', {

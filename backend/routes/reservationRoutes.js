@@ -7,8 +7,9 @@ import { createRateLimiter } from '../middleware/rateLimiter.js';
 import { calculateNights } from '../utils/dates.js';
 import { buildStayPriceBreakdown, computeDynamicPricing } from '../utils/pricing.js';
 import { calculateHotelOccupancy } from '../services/hotelAnalyticsService.js';
-import { buildExpressCheckIn } from '../utils/expressPass.js';
+import { buildExpressCheckIn, verifyExpressPassToken } from '../utils/expressPass.js';
 import { assertHotelOwnership, resolveAdminHotelScope } from '../utils/ownership.js';
+import { sendError } from '../utils/errors.js';
 import {
   createReservationSchema,
   expressCheckInSchema,
@@ -76,18 +77,18 @@ reservationRouter.post('/stress-test', authenticate(), async (req, res, next) =>
   try {
     const parsed = stressTestReservationSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Invalid stress-test payload.', details: parsed.error.flatten() });
+      return sendError(res, 400, 'INVALID_STRESS_TEST', 'Invalid stress-test payload.', parsed.error.flatten());
     }
 
     const input = parsed.data;
     const checkIn = input.checkIn || input.checkInDate;
     const checkOut = input.checkOut || input.checkOutDate;
     if (!checkIn || !checkOut) {
-      return res.status(400).json({ error: 'Both checkIn and checkOut dates are required.' });
+      return sendError(res, 400, 'INVALID_DATE_RANGE', 'Both checkIn and checkOut dates are required.');
     }
     const nights = calculateNights(checkIn, checkOut);
     if (nights <= 0 || nights > 60) {
-      return res.status(400).json({ error: 'checkOut must be 1 to 60 nights after checkIn.' });
+      return sendError(res, 400, 'INVALID_DATE_RANGE', 'checkOut must be 1 to 60 nights after checkIn.');
     }
 
     const store = getDataStore();
@@ -100,7 +101,7 @@ reservationRouter.post('/stress-test', authenticate(), async (req, res, next) =>
     }
 
     if (!room) {
-      return res.status(404).json({ error: `Room ${input.roomId} not found.` });
+      return sendError(res, 404, 'ROOM_NOT_FOUND', `Room ${input.roomId} not found.`);
     }
 
     const [hotel, allRooms, existingReservations] = await Promise.all([
@@ -110,7 +111,7 @@ reservationRouter.post('/stress-test', authenticate(), async (req, res, next) =>
     ]);
 
     if (!hotel) {
-      return res.status(404).json({ error: `Hotel ${room.hotelId} not found.` });
+      return sendError(res, 404, 'HOTEL_NOT_FOUND', `Hotel ${room.hotelId} not found.`);
     }
 
     const initialRoomStatus = room.roomStatus;
@@ -270,16 +271,17 @@ reservationRouter.post('/', authenticate(), bookingLimiter, async (req, res, nex
   try {
     const parsed = createReservationSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Invalid reservation request.', details: parsed.error.flatten() });
+      return sendError(res, 400, 'INVALID_RESERVATION', 'Invalid reservation request.', parsed.error.flatten());
     }
 
     const input = parsed.data;
+    const idempotencyKey = (req.get('Idempotency-Key') || input.idempotencyKey || '').trim() || undefined;
     const nights = calculateNights(input.checkInDate, input.checkOutDate);
     if (nights <= 0) {
-      return res.status(400).json({ error: 'checkOutDate must be after checkInDate.' });
+      return sendError(res, 400, 'INVALID_DATE_RANGE', 'checkOutDate must be after checkInDate.');
     }
     if (nights > 60) {
-      return res.status(400).json({ error: 'Maximum reservation length is 60 nights.' });
+      return sendError(res, 400, 'MAX_NIGHTS_EXCEEDED', 'Maximum reservation length is 60 nights.');
     }
 
     const store = getDataStore();
@@ -290,11 +292,14 @@ reservationRouter.post('/', authenticate(), bookingLimiter, async (req, res, nex
       store.listReservations({ hotelId: input.hotelId })
     ]);
 
-    if (!hotel) {
-      return res.status(404).json({ error: `Hotel ${input.hotelId} not found.` });
+    if (!hotel || ((hotel.publishedStatus || 'published') === 'draft' && hotel.ownerId !== req.user.id)) {
+      return sendError(res, 404, 'HOTEL_NOT_FOUND', `Hotel ${input.hotelId} not found.`);
     }
     if (!room) {
-      return res.status(404).json({ error: `Room ${input.roomId} not found at ${input.hotelId}.` });
+      return sendError(res, 404, 'ROOM_NOT_FOUND', `Room ${input.roomId} not found at ${input.hotelId}.`);
+    }
+    if (room.roomStatus === 'Maintenance') {
+      return sendError(res, 409, 'ROOM_UNDER_MAINTENANCE', `Room ${room.roomId} is currently under Maintenance.`);
     }
 
     const occupancy = calculateHotelOccupancy({
@@ -342,8 +347,23 @@ reservationRouter.post('/', authenticate(), bookingLimiter, async (req, res, nex
       roomSubtotal: breakdown.roomSubtotal,
       taxesAndFees: breakdown.taxesAndFees,
       totalAmount: breakdown.totalAmount,
-      specialRequests: input.specialRequests || ''
+      specialRequests: input.specialRequests || '',
+      ...(idempotencyKey ? { idempotencyKey } : {})
     });
+
+    if (created.idempotentReplay) {
+      return res.status(200).json({
+        idempotent: true,
+        message: 'Reservation already confirmed for this request key.',
+        reservation: {
+          ...created,
+          hotelName: hotel.name,
+          hotelCity: hotel.city,
+          expressCheckIn: buildExpressCheckIn(created, room)
+        },
+        itemizedBreakdown: breakdown
+      });
+    }
 
     await store.appendAuditLog({
       actorId: req.user.id,
@@ -369,7 +389,7 @@ reservationRouter.post('/', authenticate(), bookingLimiter, async (req, res, nex
       roomNumber: created.roomId,
       guestId: req.user.id,
       guestName: created.guestName,
-      guestEmail: created.guestEmail,
+      guestEmail: '',
       eventType: 'BOOKING_CREATED',
       summary: `Booked ${created.roomType} ${created.roomId} · ${created.nights}n (${created.checkInDate} → ${created.checkOutDate})`,
       amount: created.totalAmount
@@ -394,25 +414,28 @@ reservationRouter.patch('/:reservationId/dates', authenticate(), async (req, res
   try {
     const parsed = updateReservationDatesSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Invalid date modification payload.', details: parsed.error.flatten() });
+      return sendError(res, 400, 'INVALID_DATES_PAYLOAD', 'Invalid date modification payload.', parsed.error.flatten());
     }
 
     const input = parsed.data;
     const nights = calculateNights(input.checkInDate, input.checkOutDate);
     if (nights <= 0) {
-      return res.status(400).json({ error: 'checkOutDate must be after checkInDate.' });
+      return sendError(res, 400, 'INVALID_DATE_RANGE', 'checkOutDate must be after checkInDate.');
     }
     if (nights > 60) {
-      return res.status(400).json({ error: 'Maximum reservation length is 60 nights.' });
+      return sendError(res, 400, 'MAX_NIGHTS_EXCEEDED', 'Maximum reservation length is 60 nights.');
     }
 
     const store = getDataStore();
     const existing = await store.getReservation(req.params.reservationId);
     if (!existing) {
-      return res.status(404).json({ error: `Reservation ${req.params.reservationId} not found.` });
+      return sendError(res, 404, 'RESERVATION_NOT_FOUND', `Reservation ${req.params.reservationId} not found.`);
     }
     if (req.user.role === 'guest' && existing.userId !== req.user.id && existing.guestEmail !== req.user.email) {
-      return res.status(403).json({ error: 'You can only modify your own reservations.' });
+      return sendError(res, 403, 'FORBIDDEN', 'You can only modify your own reservations.');
+    }
+    if (req.user.role === 'admin' && existing.userId !== req.user.id) {
+      await assertHotelOwnership(store, req.user, existing.hotelId);
     }
 
     const [hotel, room, allRooms, existingReservations] = await Promise.all([
@@ -423,7 +446,7 @@ reservationRouter.patch('/:reservationId/dates', authenticate(), async (req, res
     ]);
 
     if (!hotel || !room) {
-      return res.status(404).json({ error: 'Property or room inventory record not found.' });
+      return sendError(res, 404, 'NOT_FOUND', 'Property or room inventory record not found.');
     }
 
     const occupancy = calculateHotelOccupancy({
@@ -499,10 +522,10 @@ reservationRouter.patch('/:reservationId/cancel', authenticate(), async (req, re
     const store = getDataStore();
     const existing = await store.getReservation(req.params.reservationId);
     if (!existing) {
-      return res.status(404).json({ error: `Reservation ${req.params.reservationId} not found.` });
+      return sendError(res, 404, 'RESERVATION_NOT_FOUND', `Reservation ${req.params.reservationId} not found.`);
     }
     if (req.user.role === 'guest' && existing.userId !== req.user.id && existing.guestEmail !== req.user.email) {
-      return res.status(403).json({ error: 'You can only cancel your own reservations.' });
+      return sendError(res, 403, 'FORBIDDEN', 'You can only cancel your own reservations.');
     }
     if (req.user.role === 'admin' && existing.userId !== req.user.id) {
       await assertHotelOwnership(store, req.user, existing.hotelId);
@@ -560,7 +583,7 @@ reservationRouter.patch('/:reservationId/check-in', authenticate(), requireRole(
     const store = getDataStore();
     const existing = await store.getReservation(req.params.reservationId);
     if (!existing) {
-      return res.status(404).json({ error: `Reservation ${req.params.reservationId} not found.` });
+      return sendError(res, 404, 'RESERVATION_NOT_FOUND', `Reservation ${req.params.reservationId} not found.`);
     }
     await assertHotelOwnership(store, req.user, existing.hotelId);
     const result = await store.updateReservationStatus(req.params.reservationId, 'CheckedIn');
@@ -586,7 +609,7 @@ reservationRouter.patch('/:reservationId/check-out', authenticate(), requireRole
     const store = getDataStore();
     const existing = await store.getReservation(req.params.reservationId);
     if (!existing) {
-      return res.status(404).json({ error: `Reservation ${req.params.reservationId} not found.` });
+      return sendError(res, 404, 'RESERVATION_NOT_FOUND', `Reservation ${req.params.reservationId} not found.`);
     }
     await assertHotelOwnership(store, req.user, existing.hotelId);
     const result = await store.updateReservationStatus(req.params.reservationId, 'CheckedOut');
@@ -626,15 +649,18 @@ reservationRouter.patch('/:reservationId/express-checkin', authenticate(), async
   try {
     const parsed = expressCheckInSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Invalid Express Check-In payload.', details: parsed.error.flatten() });
+      return sendError(res, 400, 'INVALID_EXPRESS_CHECKIN', 'Invalid Express Check-In payload.', parsed.error.flatten());
     }
     const store = getDataStore();
     const existing = await store.getReservation(req.params.reservationId);
     if (!existing) {
-      return res.status(404).json({ error: `Reservation ${req.params.reservationId} not found.` });
+      return sendError(res, 404, 'RESERVATION_NOT_FOUND', `Reservation ${req.params.reservationId} not found.`);
     }
     if (req.user.role === 'guest' && existing.userId !== req.user.id && existing.guestEmail !== req.user.email) {
-      return res.status(403).json({ error: 'You can only update Express Check-In for your own reservations.' });
+      return sendError(res, 403, 'FORBIDDEN', 'You can only update Express Check-In for your own reservations.');
+    }
+    if (req.user.role === 'admin' && existing.userId !== req.user.id) {
+      await assertHotelOwnership(store, req.user, existing.hotelId);
     }
 
     const updated = await store.updateExpressCheckIn(req.params.reservationId, parsed.data);
@@ -661,9 +687,40 @@ reservationRouter.patch('/:reservationId/verify-express-pass', authenticate(), r
     const store = getDataStore();
     const existing = await store.getReservation(req.params.reservationId);
     if (!existing) {
-      return res.status(404).json({ error: `Reservation ${req.params.reservationId} not found.` });
+      return sendError(res, 404, 'RESERVATION_NOT_FOUND', `Reservation ${req.params.reservationId} not found.`);
     }
     await assertHotelOwnership(store, req.user, existing.hotelId);
+
+    if (req.body?.qrToken) {
+      const check = verifyExpressPassToken(req.body.qrToken);
+      if (!check.valid || check.payload.r !== existing.reservationId) {
+        return sendError(
+          res,
+          400,
+          check.reason || 'INVALID_EXPRESS_PASS_TOKEN',
+          'Express Pass QR signature verification failed or mismatched reservation.'
+        );
+      }
+    }
+
+    if (existing.bookingStatus === 'Cancelled' || existing.bookingStatus === 'CheckedOut') {
+      return sendError(
+        res,
+        409,
+        'INVALID_PASS_STATE',
+        `Cannot verify Express Pass when reservation status is ${existing.bookingStatus}.`
+      );
+    }
+
+    if (existing.bookingStatus === 'CheckedIn' && existing.expressCheckIn?.passVerifiedAt) {
+      return res.json({
+        idempotent: true,
+        message: `Express Pass ${existing.expressCheckIn?.code} was already verified.`,
+        reservation: existing,
+        expressCheckIn: existing.expressCheckIn,
+        notifiedWaitlist: []
+      });
+    }
 
     let statusResult = { reservation: existing, notifiedWaitlist: [] };
     if (existing.bookingStatus === 'Confirmed') {
@@ -698,13 +755,14 @@ reservationRouter.patch('/:reservationId/verify-express-pass', authenticate(), r
       roomNumber: updated.roomId,
       guestId: updated.userId,
       guestName: updated.guestName,
-      guestEmail: updated.guestEmail,
+      guestEmail: '',
       eventType: 'EXPRESS_CHECKIN_VERIFIED',
       summary: `Express Pass ${updated.expressCheckIn?.code || updated.reservationId} verified at desk`,
       amount: updated.totalAmount
     }).catch(() => {});
 
     return res.json({
+      idempotent: false,
       message: `Express Pass ${updated.expressCheckIn?.code} verified.`,
       reservation: updated,
       expressCheckIn: updated.expressCheckIn,

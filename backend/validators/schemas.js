@@ -4,9 +4,16 @@ import { isValidIsoDate } from '../utils/dates.js';
 export const ROOM_TYPES = ['Standard', 'Deluxe', 'Executive Suite', 'Family Villa', 'Presidential Suite'];
 export const STAY_CATEGORIES = ['Hotel', 'Inn', 'Heritage Hotel'];
 export const ROOM_STATUSES = ['Available', 'Reserved', 'Occupied', 'Maintenance'];
-export const HOUSEKEEPING_STATUSES = ['Clean', 'Dirty', 'In Progress', 'Inspected'];
+export const HOUSEKEEPING_STATUSES = ['Clean', 'Needs Cleaning', 'Dirty', 'In Progress', 'Inspected'];
+export const PUBLISHED_STATUSES = ['published', 'draft'];
 export const BOOKING_STATUSES = ['Confirmed', 'CheckedIn', 'CheckedOut', 'Cancelled'];
 export const USER_ROLES = ['guest', 'staff', 'admin'];
+
+export function normalizeHousekeepingStatus(status) {
+  if (status === 'Dirty' || status === 'In Progress') return 'Needs Cleaning';
+  if (status === 'Clean' || status === 'Needs Cleaning' || status === 'Inspected') return status;
+  return 'Clean';
+}
 
 const isoDateString = z.string().refine(isValidIsoDate, {
   message: 'Expected YYYY-MM-DD valid calendar date'
@@ -31,7 +38,7 @@ export const roomSearchQuerySchema = z.object({
   status: z.string().trim().optional(),
   includeUnavailable: z.enum(['true', 'false']).optional(),
   scope: z.enum(['all', 'mine']).optional(),
-  sortBy: z.enum(['price_asc', 'price_desc', 'capacity_desc', 'room_id']).optional()
+  sortBy: z.enum(['price_asc', 'price_desc', 'capacity_desc', 'room_id', 'recommended']).optional()
 });
 
 export const savedStaySchema = z.object({
@@ -50,6 +57,7 @@ export const createRoomSchema = z.object({
   pricePerNight: z.coerce.number().positive().max(500000),
   roomStatus: z.enum(ROOM_STATUSES).default('Available'),
   housekeepingStatus: z.enum(HOUSEKEEPING_STATUSES).default('Clean'),
+  maintenanceNote: z.string().trim().max(300).optional().default(''),
   facilities: z.array(z.string().trim().min(1).max(50)).min(1).max(20),
   floor: z.coerce.number().int().min(1).max(100).default(1),
   title: z.string().trim().min(3).max(100),
@@ -62,6 +70,7 @@ export const updateRoomSchema = z.object({
   pricePerNight: z.coerce.number().positive().max(500000).optional(),
   roomStatus: z.enum(ROOM_STATUSES).optional(),
   housekeepingStatus: z.enum(HOUSEKEEPING_STATUSES).optional(),
+  maintenanceNote: z.string().trim().max(300).optional(),
   facilities: z.array(z.string().trim().min(1).max(50)).min(1).max(20).optional(),
   floor: z.coerce.number().int().min(1).max(100).optional(),
   title: z.string().trim().min(3).max(100).optional(),
@@ -77,7 +86,8 @@ export const createReservationSchema = z.object({
   checkOutDate: isoDateString,
   guestsCount: z.coerce.number().int().min(1).max(12),
   guestName: z.string().trim().min(2).max(100).optional(),
-  specialRequests: z.string().trim().max(500).optional()
+  specialRequests: z.string().trim().max(500).optional(),
+  idempotencyKey: z.string().trim().min(4).max(120).optional()
 });
 
 export const waitlistCreateSchema = z.object({
@@ -154,9 +164,31 @@ export const createHotelSchema = z.object({
   address: z.string().trim().min(5).max(200),
   stayCategory: z.string().trim().min(2).max(40).default('Hotel'),
   description: z.string().trim().min(5).max(500),
+  heroImageUrl: z.string().trim().max(500).optional().default(''),
+  checkInTime: z.string().trim().min(3).max(20).optional().default('14:00'),
+  checkOutTime: z.string().trim().min(3).max(20).optional().default('11:00'),
+  publishedStatus: z.enum(PUBLISHED_STATUSES).optional().default('published'),
   rating: z.coerce.number().min(1).max(5).default(4.7),
   baseAmenities: z.array(z.string().trim().min(1).max(60)).min(1).max(20).default(['Wi-Fi', '24x7 Front Desk']),
   occupancyPricingEnabled: z.boolean().default(true)
+});
+
+export const updateHotelSchema = z.object({
+  name: z.string().trim().min(3).max(100).optional(),
+  city: z.string().trim().min(2).max(80).optional(),
+  zone: z.string().trim().min(2).max(80).optional(),
+  address: z.string().trim().min(5).max(200).optional(),
+  stayCategory: z.string().trim().min(2).max(40).optional(),
+  description: z.string().trim().min(5).max(500).optional(),
+  heroImageUrl: z.string().trim().max(500).optional(),
+  checkInTime: z.string().trim().min(3).max(20).optional(),
+  checkOutTime: z.string().trim().min(3).max(20).optional(),
+  publishedStatus: z.enum(PUBLISHED_STATUSES).optional(),
+  rating: z.coerce.number().min(1).max(5).optional(),
+  baseAmenities: z.array(z.string().trim().min(1).max(60)).min(1).max(20).optional(),
+  occupancyPricingEnabled: z.boolean().optional()
+}).refine((payload) => Object.keys(payload).length > 0, {
+  message: 'At least one hotel field is required for update'
 });
 
 export const yieldAutopilotSchema = z.object({
@@ -164,10 +196,13 @@ export const yieldAutopilotSchema = z.object({
   surgePercent: z.coerce.number().int().min(0).max(60).default(15),
   lowOccupancyThreshold: z.coerce.number().int().min(5).max(45).default(25),
   discountPercent: z.coerce.number().int().min(0).max(50).default(10),
+  minPriceGuard: z.coerce.number().positive().max(500000).optional().nullable(),
+  maxPriceGuard: z.coerce.number().positive().max(500000).optional().nullable(),
   enabled: z.boolean().default(true)
 });
 
 export const ACTIVITY_EVENT_TYPES = [
+  'HOTEL_VIEWED',
   'ROOM_VIEWED',
   'CONCIERGE_MATCHED',
   'BOOKING_CREATED',
@@ -181,5 +216,8 @@ export const ACTIVITY_EVENT_TYPES = [
 export const activityQuerySchema = z.object({
   hotelId: z.string().trim().max(60).optional(),
   eventType: z.enum(ACTIVITY_EVENT_TYPES).optional(),
+  from: isoDateString.optional(),
+  to: isoDateString.optional(),
+  offset: optionalNumericQuery(z.coerce.number().int().min(0).max(5000)),
   limit: optionalNumericQuery(z.coerce.number().int().min(1).max(200))
 });

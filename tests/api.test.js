@@ -14,7 +14,7 @@ const { resetDataStoreForTests } = await import('../backend/store/index.js');
 const { createRateLimiter } = await import('../backend/middleware/rateLimiter.js');
 const { addDaysIso, todayIsoUtc } = await import('../backend/utils/dates.js');
 
-function apiCall(app, path, { method = 'GET', body, token } = {}) {
+function apiCall(app, path, { method = 'GET', body, token, headers: extraHeaders = {} } = {}) {
   return new Promise((resolve, reject) => {
     const rawBody = body !== undefined ? Buffer.from(JSON.stringify(body), 'utf8') : null;
     const req = new Readable({
@@ -29,7 +29,7 @@ function apiCall(app, path, { method = 'GET', body, token } = {}) {
 
     req.url = path;
     req.method = method;
-    req.headers = { host: 'localhost' };
+    req.headers = { host: 'localhost', ...Object.fromEntries(Object.entries(extraHeaders).map(([k, v]) => [k.toLowerCase(), v])) };
     if (token) req.headers.authorization = `Bearer ${token}`;
     if (rawBody) {
       req.headers['content-type'] = 'application/json';
@@ -131,21 +131,21 @@ describe('AetherStay Cloud Zone Catalog, Real OTP & Retention API Suite', () => 
       body: { email, password }
     });
     assert.equal(loginBeforeVerify.status, 403);
-    assert.equal(loginBeforeVerify.body.code, 'EMAIL_NOT_VERIFIED');
+    assert.equal(loginBeforeVerify.body.error.code, 'EMAIL_NOT_VERIFIED');
 
     const wrongOtp = await apiCall(app, '/api/auth/verify-otp', {
       method: 'POST',
       body: { email, token: dispatchedOtp === '000000' ? '111111' : '000000' }
     });
     assert.equal(wrongOtp.status, 400);
-    assert.equal(wrongOtp.body.code, 'INVALID_OTP');
+    assert.equal(wrongOtp.body.error.code, 'INVALID_OTP');
 
     const cooldownHit = await apiCall(app, '/api/auth/resend-otp', {
       method: 'POST',
       body: { email }
     });
     assert.equal(cooldownHit.status, 429);
-    assert.equal(cooldownHit.body.code, 'OTP_RESEND_COOLDOWN');
+    assert.equal(cooldownHit.body.error.code, 'OTP_RESEND_COOLDOWN');
 
     const verified = await apiCall(app, '/api/auth/verify-otp', {
       method: 'POST',
@@ -201,7 +201,7 @@ describe('AetherStay Cloud Zone Catalog, Real OTP & Retention API Suite', () => 
       body: { email, token: code }
     });
     assert.equal(expiredAttempt.status, 400);
-    assert.equal(expiredAttempt.body.code, 'OTP_EXPIRED');
+    assert.equal(expiredAttempt.body.error.code, 'OTP_EXPIRED');
 
     const resendStore = new LocalEmulatorStore({ persist: false, otpExpirySeconds: 300, otpCooldownSeconds: 0 });
     resetDataStoreForTests(resendStore);
@@ -230,7 +230,8 @@ describe('AetherStay Cloud Zone Catalog, Real OTP & Retention API Suite', () => 
 
     const allRooms = await apiCall(app, `/api/rooms?checkIn=${checkIn}&checkOut=${checkOut}`, { token: guestToken });
     assert.equal(allRooms.status, 200);
-    assert.equal(allRooms.body.rooms.length, 27);
+    assert.equal(allRooms.body.rooms.length, 26);
+    assert.ok(allRooms.body.rooms.every((r) => r.roomStatus !== 'Maintenance'));
     const sample = allRooms.body.rooms[0];
     for (const field of [
       'hotelId',
@@ -541,7 +542,7 @@ describe('AetherStay Cloud Zone Catalog, Real OTP & Retention API Suite', () => 
       }
     });
     assert.equal(missingAdmin.status, 403);
-    assert.equal(missingAdmin.body.code, 'INVALID_ACCESS_CODE');
+    assert.equal(missingAdmin.body.error.code, 'INVALID_ACCESS_CODE');
 
     const wrongStaff = await apiCall(app, '/api/auth/signup', {
       method: 'POST',
@@ -554,7 +555,7 @@ describe('AetherStay Cloud Zone Catalog, Real OTP & Retention API Suite', () => 
       }
     });
     assert.equal(wrongStaff.status, 403);
-    assert.equal(wrongStaff.body.code, 'INVALID_ACCESS_CODE');
+    assert.equal(wrongStaff.body.error.code, 'INVALID_ACCESS_CODE');
   });
 
   it('enforces strict multi-tenant hotel ownership while publishing new properties to guests', async () => {
@@ -627,7 +628,7 @@ describe('AetherStay Cloud Zone Catalog, Real OTP & Retention API Suite', () => 
       body: { pricePerNight: 999 }
     });
     assert.equal(forbiddenEdit.status, 403);
-    assert.equal(forbiddenEdit.body.code, 'FORBIDDEN_PROPERTY_OWNER');
+    assert.equal(forbiddenEdit.body.error.code, 'FORBIDDEN_PROPERTY_OWNER');
 
     const forbiddenAnalytics = await apiCall(app, `/api/analytics?hotelId=${hotelId}`, { token: adminBToken });
     assert.equal(forbiddenAnalytics.status, 403);
@@ -754,5 +755,282 @@ describe('AetherStay Cloud Zone Catalog, Real OTP & Retention API Suite', () => 
     const otherActivity = await apiCall(app, '/api/admin/activity', { token: otherAdminToken });
     assert.equal(otherActivity.status, 200);
     assert.equal(otherActivity.body.events.length, 0);
+  });
+
+  it('supports hotel update, draft hiding, active-booking delete guard, and direct room Maintenance blocking', async () => {
+    const ownerToken = await registerVerifiedUser(app, store, {
+      email: 'partner.crud@example.com',
+      fullName: 'Partner CRUD',
+      role: 'admin'
+    });
+    const intruderToken = await registerVerifiedUser(app, store, {
+      email: 'intruder.crud@example.com',
+      fullName: 'Intruder Admin',
+      role: 'admin'
+    });
+    const guestToken = await registerVerifiedUser(app, store, {
+      email: 'traveler.maint@example.com',
+      fullName: 'Traveler Maint',
+      role: 'guest'
+    });
+
+    const createdHotel = await apiCall(app, '/api/hotels', {
+      method: 'POST',
+      token: ownerToken,
+      body: {
+        name: 'Coonoor Cedar Villa',
+        city: 'Coonoor',
+        zone: 'Heritage & Hills',
+        address: '14 Cedar Ridge, Coonoor',
+        stayCategory: 'Boutique',
+        description: 'Scenic tea hill boutique stay with private fireplace.',
+        publishedStatus: 'draft'
+      }
+    });
+    assert.equal(createdHotel.status, 201);
+    const hotelId = createdHotel.body.hotel.hotelId;
+
+    const draftHiddenHotels = await apiCall(app, '/api/hotels', { token: guestToken });
+    assert.ok(!draftHiddenHotels.body.hotels.some((h) => h.hotelId === hotelId));
+
+    const blockedPatchHotel = await apiCall(app, `/api/hotels/${hotelId}`, {
+      method: 'PATCH',
+      token: intruderToken,
+      body: { publishedStatus: 'published' }
+    });
+    assert.equal(blockedPatchHotel.status, 403);
+
+    const publishRes = await apiCall(app, `/api/hotels/${hotelId}`, {
+      method: 'PATCH',
+      token: ownerToken,
+      body: { publishedStatus: 'published', checkInTime: '15:00' }
+    });
+    assert.equal(publishRes.status, 200);
+    assert.equal(publishRes.body.hotel.publishedStatus, 'published');
+    assert.equal(publishRes.body.hotel.checkInTime, '15:00');
+
+    await apiCall(app, '/api/rooms', {
+      method: 'POST',
+      token: ownerToken,
+      body: {
+        hotelId,
+        roomId: 'RM-CON-1',
+        roomType: 'Deluxe',
+        roomCapacity: 2,
+        pricePerNight: 3200,
+        roomStatus: 'Available',
+        housekeepingStatus: 'Needs Cleaning',
+        maintenanceNote: 'Fresh paint inspection completed',
+        facilities: ['Wi-Fi', 'Fireplace'],
+        floor: 1,
+        title: 'Cedar Valley Room',
+        description: 'Warm cedar suite overlooking valley hills.'
+      }
+    });
+
+    const checkIn = addDaysIso(todayIsoUtc(), 15);
+    const checkOut = addDaysIso(todayIsoUtc(), 17);
+    const book = await apiCall(app, '/api/reservations', {
+      method: 'POST',
+      token: guestToken,
+      body: { hotelId, roomId: 'RM-CON-1', checkInDate: checkIn, checkOutDate: checkOut, guestsCount: 2 }
+    });
+    assert.equal(book.status, 201);
+
+    const blockedHotelDelete = await apiCall(app, `/api/hotels/${hotelId}`, { method: 'DELETE', token: ownerToken });
+    assert.equal(blockedHotelDelete.status, 409);
+    assert.equal(blockedHotelDelete.body.error.code, 'HOTEL_HAS_ACTIVE_RESERVATIONS');
+
+    const patchByRoomId = await apiCall(app, `/api/rooms/RM-CON-1?hotelId=${hotelId}`, {
+      method: 'PATCH',
+      token: ownerToken,
+      body: { roomStatus: 'Maintenance', maintenanceNote: 'Pipe leak repair' }
+    });
+    assert.equal(patchByRoomId.status, 200);
+    assert.equal(patchByRoomId.body.room.roomStatus, 'Maintenance');
+    assert.equal(patchByRoomId.body.room.maintenanceNote, 'Pipe leak repair');
+
+    const guestSearchMaint = await apiCall(app, `/api/rooms?hotelId=${hotelId}`, { token: guestToken });
+    assert.equal(guestSearchMaint.body.rooms.length, 0);
+
+    const blockedMaintBook = await apiCall(app, '/api/reservations', {
+      method: 'POST',
+      token: guestToken,
+      body: {
+        hotelId,
+        roomId: 'RM-CON-1',
+        checkInDate: addDaysIso(todayIsoUtc(), 25),
+        checkOutDate: addDaysIso(todayIsoUtc(), 27),
+        guestsCount: 2
+      }
+    });
+    assert.equal(blockedMaintBook.status, 409);
+    assert.equal(blockedMaintBook.body.error.code, 'ROOM_UNDER_MAINTENANCE');
+
+    const blockedMaintCheckIn = await apiCall(app, `/api/reservations/${book.body.reservation.reservationId}/check-in`, {
+      method: 'PATCH',
+      token: ownerToken
+    });
+    assert.equal(blockedMaintCheckIn.status, 409);
+    assert.equal(blockedMaintCheckIn.body.error.code, 'ROOM_UNDER_MAINTENANCE');
+  });
+
+  it('enforces idempotency on reservations & Express Check-In QR verification plus signed zero-PII tokens', async () => {
+    const guestToken = await registerVerifiedUser(app, store, {
+      email: 'idem.guest@example.com',
+      fullName: 'Idempotent Guest',
+      role: 'guest'
+    });
+    const staffToken = await registerVerifiedUser(app, store, {
+      email: 'idem.staff@example.com',
+      fullName: 'Desk Officer',
+      role: 'staff'
+    });
+
+    const checkIn = addDaysIso(todayIsoUtc(), 30);
+    const checkOut = addDaysIso(todayIsoUtc(), 32);
+    const idemKey = 'idem-booking-key-7788';
+
+    const firstBooking = await apiCall(app, '/api/reservations', {
+      method: 'POST',
+      token: guestToken,
+      headers: { 'Idempotency-Key': idemKey },
+      body: { hotelId: 'HTL-CHN-01', roomId: 'RM-204', checkInDate: checkIn, checkOutDate: checkOut, guestsCount: 2 }
+    });
+    assert.equal(firstBooking.status, 201);
+    const resId = firstBooking.body.reservation.reservationId;
+    const qrToken = firstBooking.body.reservation.expressCheckIn.qrToken;
+    assert.ok(qrToken.startsWith('AST1.'));
+    const decodedPayload = JSON.parse(Buffer.from(qrToken.split('.')[1], 'base64url').toString('utf8'));
+    assert.equal(decodedPayload.r, resId);
+    assert.equal(decodedPayload.guestEmail, undefined);
+
+    const replayBooking = await apiCall(app, '/api/reservations', {
+      method: 'POST',
+      token: guestToken,
+      headers: { 'Idempotency-Key': idemKey },
+      body: { hotelId: 'HTL-CHN-01', roomId: 'RM-204', checkInDate: checkIn, checkOutDate: checkOut, guestsCount: 2 }
+    });
+    assert.equal(replayBooking.status, 200);
+    assert.equal(replayBooking.body.idempotent, true);
+    assert.equal(replayBooking.body.reservation.reservationId, resId);
+
+    const tamperedQr = await apiCall(app, `/api/reservations/${resId}/verify-express-pass`, {
+      method: 'PATCH',
+      token: staffToken,
+      body: { qrToken: `${qrToken}tampered` }
+    });
+    assert.equal(tamperedQr.status, 400);
+    assert.equal(tamperedQr.body.error.code, 'INVALID_SIGNATURE');
+
+    const verifyOnce = await apiCall(app, `/api/reservations/${resId}/verify-express-pass`, {
+      method: 'PATCH',
+      token: staffToken,
+      body: { qrToken }
+    });
+    assert.equal(verifyOnce.status, 200);
+    assert.equal(verifyOnce.body.idempotent, false);
+    assert.equal(verifyOnce.body.expressCheckIn.passStatus, 'Used');
+
+    const verifyTwice = await apiCall(app, `/api/reservations/${resId}/verify-express-pass`, {
+      method: 'PATCH',
+      token: staffToken,
+      body: { qrToken }
+    });
+    assert.equal(verifyTwice.status, 200);
+    assert.equal(verifyTwice.body.idempotent, true);
+  });
+
+  it('clamps Yield Autopilot surge prices via minPriceGuard/maxPriceGuard while preserving base rates', async () => {
+    const ownerToken = await registerVerifiedUser(app, store, {
+      email: 'guard.owner@example.com',
+      fullName: 'Guard Owner',
+      role: 'admin'
+    });
+    const guestToken = await registerVerifiedUser(app, store, {
+      email: 'guard.guest@example.com',
+      fullName: 'Guard Guest',
+      role: 'guest'
+    });
+
+    const hotelRes = await apiCall(app, '/api/hotels', {
+      method: 'POST',
+      token: ownerToken,
+      body: {
+        name: 'Kochi Fort Manor',
+        city: 'Kochi',
+        zone: 'Fort Kochi',
+        address: '21 Princess Street, Kochi',
+        stayCategory: 'Heritage Hotel',
+        description: 'Heritage Dutch-era boutique property.'
+      }
+    });
+    const hotelId = hotelRes.body.hotel.hotelId;
+
+    await apiCall(app, '/api/rooms', {
+      method: 'POST',
+      token: ownerToken,
+      body: {
+        hotelId,
+        roomId: 'RM-K1',
+        roomType: 'Deluxe',
+        roomCapacity: 2,
+        pricePerNight: 4000,
+        roomStatus: 'Occupied',
+        housekeepingStatus: 'Clean',
+        facilities: ['Wi-Fi'],
+        floor: 1,
+        title: 'Occupied Heritage Wing',
+        description: 'Drives occupancy to 50 percent.'
+      }
+    });
+    await apiCall(app, '/api/rooms', {
+      method: 'POST',
+      token: ownerToken,
+      body: {
+        hotelId,
+        roomId: 'RM-K2',
+        roomType: 'Deluxe',
+        roomCapacity: 2,
+        pricePerNight: 4000,
+        roomStatus: 'Available',
+        housekeepingStatus: 'Clean',
+        facilities: ['Wi-Fi'],
+        floor: 1,
+        title: 'Open Heritage Suite',
+        description: 'Ready for yield guard test.'
+      }
+    });
+
+    const invalidGuard = await apiCall(app, `/api/hotels/${hotelId}/yield-autopilot`, {
+      method: 'POST',
+      token: ownerToken,
+      body: { highOccupancyThreshold: 40, surgePercent: 50, minPriceGuard: 5000, maxPriceGuard: 4200, enabled: true }
+    });
+    assert.equal(invalidGuard.status, 400);
+    assert.equal(invalidGuard.body.error.code, 'INVALID_PRICE_GUARDS');
+
+    const cappedYield = await apiCall(app, `/api/hotels/${hotelId}/yield-autopilot`, {
+      method: 'POST',
+      token: ownerToken,
+      body: { highOccupancyThreshold: 40, surgePercent: 50, minPriceGuard: 3000, maxPriceGuard: 4800, enabled: true }
+    });
+    assert.equal(cappedYield.status, 200);
+
+    await apiCall(app, `/api/hotels/${hotelId}/view`, { method: 'POST', token: guestToken });
+    const roomsRes = await apiCall(app, `/api/rooms?hotelId=${hotelId}`, { token: guestToken });
+    const rmK2 = roomsRes.body.rooms.find((r) => r.roomId === 'RM-K2');
+    assert.equal(rmK2.pricesPerNight, 4000);
+    assert.equal(rmK2.effectivePricePerNight, 4800);
+
+    const todayStr = todayIsoUtc();
+    const activityRes = await apiCall(
+      app,
+      `/api/admin/activity?hotelId=${hotelId}&from=${todayStr}&to=${todayStr}&limit=10&offset=0`,
+      { token: ownerToken }
+    );
+    assert.equal(activityRes.status, 200);
+    assert.ok(activityRes.body.lastUpdatedAt);
+    assert.ok(activityRes.body.funnel.views >= 1);
   });
 });

@@ -207,12 +207,24 @@ export function ExpressPassModal({ reservation, onClose, onUpdated, onDownloadPa
               whileHover={{ scale: 1.07, rotate: -1.5 }}
               transition={{ type: 'spring', stiffness: 340, damping: 20 }}
             >
-              <QrVectorBadge value={`${reservation.reservationId}:${passInfo.code}`} />
+              <QrVectorBadge value={passInfo.qrToken || `${reservation.hotelId}:${passInfo.code}`} />
             </motion.div>
           </div>
 
           <div style={{ padding: '18px 22px 10px', display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px', position: 'relative', zIndex: 2 }}>
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <span
+                className={`status-badge ${
+                  passInfo.passStatus === 'Cancelled'
+                    ? 'status-cancelled'
+                    : passInfo.passStatus === 'Expired'
+                      ? 'status-reserved'
+                      : 'status-available'
+                }`}
+              >
+                <ShieldCheck size={12} />
+                <span>Pass Status: {passInfo.passStatus || 'Valid'}</span>
+              </span>
               <span className={`status-badge ${passInfo.roomReadiness === 'READY' ? 'status-available' : 'status-waiting'}`}>
                 <CheckCircle2 size={12} />
                 <span>Room Readiness: {passInfo.roomReadiness}</span>
@@ -220,7 +232,7 @@ export function ExpressPassModal({ reservation, onClose, onUpdated, onDownloadPa
               {passInfo.idVerified && (
                 <span className="status-badge status-confirmed">
                   <ShieldCheck size={12} />
-                  <span>Digital ID Verified</span>
+                  <span>Verified Token</span>
                 </span>
               )}
             </div>
@@ -271,12 +283,12 @@ export function ExpressPassModal({ reservation, onClose, onUpdated, onDownloadPa
                 <span className="mono">₹{Number(reservation.roomSubtotal).toFixed(2)}</span>
               </div>
               <div className="breakdown-row">
-                <span>Taxes & Service Fee</span>
-                <span className="mono">₹{Number(reservation.taxesAndFees).toFixed(2)}</span>
+                <span>12% GST & Cloud Service Fee</span>
+                <span className="mono tabular-nums">₹{Number(reservation.taxesAndFees).toFixed(2)}</span>
               </div>
               <div className="breakdown-total">
-                <span>Total Amount</span>
-                <span className="mono" style={{ color: '#0f766e' }}>₹{Number(reservation.totalAmount).toFixed(2)}</span>
+                <span>GST Tax Invoice Total</span>
+                <span className="mono tabular-nums" style={{ color: '#0f766e' }}>₹{Number(reservation.totalAmount).toFixed(2)}</span>
               </div>
             </div>
           </div>

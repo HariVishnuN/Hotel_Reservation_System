@@ -19,7 +19,7 @@ export async function resolveAdminHotelScope(store, user, requestedHotelId) {
   const ownedIds = ownedHotels.map((h) => h.hotelId);
   if (requestedHotelId && requestedHotelId !== 'ALL') {
     if (!ownedIds.includes(requestedHotelId)) {
-      throw new AppError(403, 'You can only view or manage properties that you own.', 'FORBIDDEN_PROPERTY_OWNER');
+      throw new AppError(403, 'Access denied for this property scope.', 'FORBIDDEN_PROPERTY_OWNER');
     }
     return { isAdminScoped: true, hotelIds: [requestedHotelId], ownedHotels };
   }

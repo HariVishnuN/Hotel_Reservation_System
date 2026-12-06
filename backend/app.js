@@ -4,7 +4,7 @@ import { config } from './config/env.js';
 import { getDataStore } from './store/index.js';
 import { createRateLimiter, getRateLimitStats } from './middleware/rateLimiter.js';
 import { telemetryMiddleware } from './middleware/telemetry.js';
-import { AppError } from './utils/errors.js';
+import { AppError, sendError } from './utils/errors.js';
 import { authRouter } from './routes/authRoutes.js';
 import { hotelRouter } from './routes/hotelRoutes.js';
 import { roomRouter } from './routes/roomRoutes.js';
@@ -70,28 +70,23 @@ export function createApp() {
   app.use('/api', analyticsRouter);
 
   app.use('/api', (req, res) => {
-    res.status(404).json({
-      error: `Cloud Function route ${req.method} ${req.originalUrl} not found.`,
-      code: 'ROUTE_NOT_FOUND'
-    });
+    return sendError(
+      res,
+      404,
+      'ROUTE_NOT_FOUND',
+      `Cloud Function route ${req.method} ${req.originalUrl} not found.`
+    );
   });
 
   app.use((err, req, res, _next) => {
     if (err instanceof AppError) {
-      return res.status(err.statusCode).json({
-        error: err.message,
-        code: err.code,
-        ...(err.details ? { details: err.details } : {})
-      });
+      return sendError(res, err.statusCode, err.code, err.message, err.details);
     }
     if (err?.type === 'entity.parse.failed') {
-      return res.status(400).json({ error: 'Malformed JSON request body.', code: 'INVALID_JSON' });
+      return sendError(res, 400, 'INVALID_JSON', 'Malformed JSON request body.');
     }
-    console.error('Unhandled API Error:', err);
-    return res.status(500).json({
-      error: 'Internal cloud server error.',
-      code: 'INTERNAL_ERROR'
-    });
+    console.error('Unhandled API Error:', err?.message || err);
+    return sendError(res, 500, 'INTERNAL_ERROR', 'Internal cloud server error.');
   });
 
   return app;

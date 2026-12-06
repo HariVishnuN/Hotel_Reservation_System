@@ -133,7 +133,13 @@ export async function recommendStays({ store, query, checkIn, checkOut, guests }
   const hotelMap = new Map(hotels.map((h) => [h.hotelId, h]));
   const occupancyCache = new Map();
 
-  const candidateRooms = guests ? allRooms.filter((r) => r.roomCapacity >= guests) : allRooms;
+  const publicRooms = allRooms.filter((r) => {
+    const parentHotel = hotelMap.get(r.hotelId);
+    if ((parentHotel?.publishedStatus || 'published') === 'draft') return false;
+    if (r.roomStatus === 'Maintenance') return false;
+    return true;
+  });
+  const candidateRooms = guests ? publicRooms.filter((r) => r.roomCapacity >= guests) : publicRooms;
 
   const scored = candidateRooms.map((room) => {
     const hotel = hotelMap.get(room.hotelId) || {

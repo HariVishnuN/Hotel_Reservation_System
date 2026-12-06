@@ -11,6 +11,7 @@ import {
   Users
 } from 'lucide-react';
 import { getRoomImage } from '../data/media.js';
+import { formatInr } from '../utils/formatting.js';
 import { SmartImage } from './SmartImage.jsx';
 import { TiltSpotlightCard } from './TiltSpotlightCard.jsx';
 import { AnimatedNumber } from './AnimatedNumber.jsx';
@@ -26,7 +27,10 @@ function demandPulseStyle(pulse) {
   if (pulse === 'Value Window') {
     return { background: '#ccfbf1', color: '#0f766e', border: '1px solid #99f6e4' };
   }
-  return { background: '#e0f2fe', color: '#0369a1', border: '1px solid #bae6fd' };
+  if (pulse === 'Balanced') {
+    return { background: '#e0f2fe', color: '#0369a1', border: '1px solid #bae6fd' };
+  }
+  return { background: '#f4f4f8', color: '#475569', border: '1px solid #e2e8f0' };
 }
 
 export function RoomCard({
@@ -84,11 +88,9 @@ export function RoomCard({
                 {room.stayCategory || 'Hotel'}
               </span>
               <span className="facility-pill">{room.zone || room.hotelZone}</span>
-              {room.demandPulse && (
-                <span className="facility-pill" style={{ ...demandPulseStyle(room.demandPulse), fontWeight: 700 }}>
-                  {room.demandPulse}
-                </span>
-              )}
+              <span className="facility-pill" style={{ ...demandPulseStyle(room.demandPulse), fontWeight: 700 }}>
+                {room.demandPulse || 'Standard Rate'}
+              </span>
             </div>
             <h3 style={{ fontSize: '1.08rem', fontWeight: 700 }}>{room.title}</h3>
             <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '2px' }}>
@@ -174,7 +176,8 @@ export function RoomCard({
             </div>
             {hasDateRange && room.stayBreakdown && (
               <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '3px' }}>
-                {room.stayBreakdown.nights} nights: <strong className="mono">₹{room.stayBreakdown.totalAmount.toFixed(2)}</strong> incl. taxes
+                {room.stayBreakdown.nights} nights:{' '}
+                <strong className="mono tabular-nums">{formatInr(room.stayBreakdown.totalAmount, { decimals: 2 })}</strong> incl. 12% GST
               </div>
             )}
           </div>

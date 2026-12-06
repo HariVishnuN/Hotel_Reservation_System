@@ -12,6 +12,7 @@ import {
   SEED_WAITLIST
 } from '../data/seedData.js';
 import { DEFAULT_YIELD_AUTOPILOT } from '../utils/pricing.js';
+import { normalizeHousekeepingStatus } from '../validators/schemas.js';
 import { config } from '../config/env.js';
 import { datesOverlap } from '../utils/dates.js';
 import { withRoomLock } from '../utils/lockManager.js';
@@ -70,6 +71,10 @@ export class LocalEmulatorStore {
           parsed.hotelActivityEvents = Array.isArray(parsed.hotelActivityEvents) ? parsed.hotelActivityEvents : [];
           parsed.hotels = parsed.hotels.map((hotel) => ({
             ...hotel,
+            heroImageUrl: hotel.heroImageUrl || '',
+            checkInTime: hotel.checkInTime || '14:00',
+            checkOutTime: hotel.checkOutTime || '11:00',
+            publishedStatus: hotel.publishedStatus || 'published',
             ownerId: hotel.ownerId || DEFAULT_DEMO_OWNER_ID,
             ownerEmail: hotel.ownerEmail || DEFAULT_DEMO_OWNER_EMAIL,
             yieldAutopilot: hotel.yieldAutopilot || { ...DEFAULT_YIELD_AUTOPILOT }
@@ -77,7 +82,9 @@ export class LocalEmulatorStore {
           const ownerLookup = new Map(parsed.hotels.map((h) => [h.hotelId, h.ownerId]));
           parsed.rooms = parsed.rooms.map((room) => ({
             ...room,
-            ownerId: room.ownerId || ownerLookup.get(room.hotelId) || DEFAULT_DEMO_OWNER_ID
+            ownerId: room.ownerId || ownerLookup.get(room.hotelId) || DEFAULT_DEMO_OWNER_ID,
+            housekeepingStatus: normalizeHousekeepingStatus(room.housekeepingStatus || 'Clean'),
+            maintenanceNote: room.maintenanceNote || ''
           }));
           return parsed;
         }
@@ -176,6 +183,10 @@ export class LocalEmulatorStore {
       country: 'India',
       address: payload.address,
       description: payload.description,
+      heroImageUrl: payload.heroImageUrl || '',
+      checkInTime: payload.checkInTime || '14:00',
+      checkOutTime: payload.checkOutTime || '11:00',
+      publishedStatus: payload.publishedStatus || 'published',
       starRating: Number(payload.rating || 4.7),
       occupancyPricingEnabled: payload.occupancyPricingEnabled !== false,
       baseAmenities: payload.baseAmenities || ['Wi-Fi', '24x7 Front Desk'],
@@ -188,6 +199,54 @@ export class LocalEmulatorStore {
     this.state.hotels.push(hotel);
     this.saveState();
     return clone(hotel);
+  }
+
+  async updateHotel(hotelId, updates) {
+    const hotel = this.state.hotels.find((h) => h.hotelId === hotelId);
+    if (!hotel) {
+      throw new AppError(404, `Hotel ${hotelId} not found`, 'HOTEL_NOT_FOUND');
+    }
+    const patch = { ...updates };
+    if (patch.rating !== undefined) {
+      patch.starRating = Number(patch.rating);
+      delete patch.rating;
+    }
+    if (patch.address !== undefined) {
+      patch.landmark = patch.address;
+      patch.nearbyLandmarks = patch.address;
+    }
+    Object.assign(hotel, patch, { updatedAt: new Date().toISOString() });
+    for (const room of this.state.rooms) {
+      if (room.hotelId === hotelId) {
+        room.hotelName = hotel.name;
+        room.stayCategory = hotel.stayCategory || 'Hotel';
+        room.city = hotel.city;
+        room.zone = hotel.zone;
+      }
+    }
+    this.saveState();
+    return clone(hotel);
+  }
+
+  async deleteHotel(hotelId) {
+    const idx = this.state.hotels.findIndex((h) => h.hotelId === hotelId);
+    if (idx === -1) {
+      throw new AppError(404, `Hotel ${hotelId} not found`, 'HOTEL_NOT_FOUND');
+    }
+    const activeBooking = this.state.reservations.some(
+      (r) => r.hotelId === hotelId && (r.bookingStatus === 'Confirmed' || r.bookingStatus === 'CheckedIn')
+    );
+    if (activeBooking) {
+      throw new AppError(
+        409,
+        `Cannot delete ${hotelId} while Confirmed or CheckedIn bookings exist.`,
+        'HOTEL_HAS_ACTIVE_RESERVATIONS'
+      );
+    }
+    const [removed] = this.state.hotels.splice(idx, 1);
+    this.state.rooms = this.state.rooms.filter((r) => r.hotelId !== hotelId);
+    this.saveState();
+    return clone(removed);
   }
 
   async updateHotelPricing(hotelId, occupancyPricingEnabled) {
@@ -210,6 +269,8 @@ export class LocalEmulatorStore {
       surgePercent: Number(updates.surgePercent ?? 15),
       lowOccupancyThreshold: Number(updates.lowOccupancyThreshold ?? 25),
       discountPercent: Number(updates.discountPercent ?? 10),
+      minPriceGuard: updates.minPriceGuard ? Number(updates.minPriceGuard) : null,
+      maxPriceGuard: updates.maxPriceGuard ? Number(updates.maxPriceGuard) : null,
       enabled: updates.enabled !== false,
       customized: true,
       updatedAt: new Date().toISOString()
@@ -260,6 +321,16 @@ export class LocalEmulatorStore {
     return room ? clone(room) : null;
   }
 
+  async findRoomsByRoomId(roomId, hotelIds = null) {
+    const target = String(roomId || '').toUpperCase();
+    const allowed = Array.isArray(hotelIds) ? new Set(hotelIds) : null;
+    return clone(
+      this.state.rooms.filter(
+        (r) => r.roomId.toUpperCase() === target && (!allowed || allowed.has(r.hotelId))
+      )
+    );
+  }
+
   async createRoom(roomPayload) {
     const hotel = await this.getHotel(roomPayload.hotelId);
     if (!hotel) {
@@ -283,6 +354,8 @@ export class LocalEmulatorStore {
       area: hotel.area || '',
       landmark: hotel.landmark || '',
       roomId: roomPayload.roomId.toUpperCase(),
+      housekeepingStatus: normalizeHousekeepingStatus(roomPayload.housekeepingStatus || 'Clean'),
+      maintenanceNote: roomPayload.maintenanceNote || '',
       pricesPerNight: roomPayload.pricePerNight,
       pricePerNight: roomPayload.pricePerNight,
       effectivePricePerNight: roomPayload.pricePerNight,
@@ -304,9 +377,14 @@ export class LocalEmulatorStore {
       }
       const current = this.state.rooms[idx];
       const nextPrice = updates.pricePerNight ?? updates.pricesPerNight ?? current.pricePerNight;
+      const nextHousekeeping = updates.housekeepingStatus
+        ? normalizeHousekeepingStatus(updates.housekeepingStatus)
+        : current.housekeepingStatus;
       const updated = {
         ...current,
         ...updates,
+        housekeepingStatus: nextHousekeeping,
+        maintenanceNote: updates.maintenanceNote !== undefined ? updates.maintenanceNote : (current.maintenanceNote || ''),
         pricePerNight: nextPrice,
         pricesPerNight: nextPrice,
         effectivePricePerNight: nextPrice,
@@ -369,7 +447,23 @@ export class LocalEmulatorStore {
   }
 
   async createReservationAtomic(payload, options = {}) {
+    if (payload.idempotencyKey) {
+      const replay = this.state.reservations.find(
+        (r) => r.userId === payload.userId && r.idempotencyKey && r.idempotencyKey === payload.idempotencyKey
+      );
+      if (replay) {
+        return { ...clone(replay), idempotentReplay: true };
+      }
+    }
     return withRoomLock(`${payload.hotelId}:${payload.roomId}`, async (lockWaitMs) => {
+      if (payload.idempotencyKey) {
+        const replay = this.state.reservations.find(
+          (r) => r.userId === payload.userId && r.idempotencyKey && r.idempotencyKey === payload.idempotencyKey
+        );
+        if (replay) {
+          return { ...clone(replay), idempotentReplay: true };
+        }
+      }
       if (typeof options.onLockAcquired === 'function') {
         options.onLockAcquired(lockWaitMs);
       }
@@ -456,6 +550,7 @@ export class LocalEmulatorStore {
 
     return withRoomLock(`${existing.hotelId}:${existing.roomId}`, async () => {
       const target = this.state.reservations.find((r) => r.reservationId === reservationId);
+      const room = this.state.rooms.find((r) => r.hotelId === target.hotelId && r.roomId === target.roomId);
       const now = new Date().toISOString();
 
       if (nextStatus === 'CheckedIn' && target.bookingStatus !== 'Confirmed') {
@@ -468,10 +563,17 @@ export class LocalEmulatorStore {
         throw new AppError(409, `Reservation is already ${target.bookingStatus}.`, 'INVALID_TRANSITION');
       }
 
+      if (nextStatus === 'CheckedIn' && room?.roomStatus === 'Maintenance') {
+        throw new AppError(
+          409,
+          `Room ${target.roomId} is under Maintenance and cannot accept check-ins.`,
+          'ROOM_UNDER_MAINTENANCE'
+        );
+      }
+
       target.bookingStatus = nextStatus;
       target.updatedAt = now;
 
-      const room = this.state.rooms.find((r) => r.hotelId === target.hotelId && r.roomId === target.roomId);
       let notifiedWaitlist = [];
 
       if (room) {
@@ -488,7 +590,7 @@ export class LocalEmulatorStore {
           });
         } else if (nextStatus === 'CheckedOut') {
           room.roomStatus = 'Available';
-          room.housekeepingStatus = 'Dirty';
+          room.housekeepingStatus = 'Needs Cleaning';
         } else if (nextStatus === 'Cancelled') {
           const hasOtherActive = this.state.reservations.some(
             (r) =>
@@ -818,8 +920,17 @@ export class LocalEmulatorStore {
     if (filters.eventType && filters.eventType !== 'ALL') {
       events = events.filter((e) => e.eventType === filters.eventType);
     }
+    if (filters.from) {
+      const fromMs = Date.parse(`${filters.from}T00:00:00.000Z`);
+      if (Number.isFinite(fromMs)) events = events.filter((e) => Date.parse(e.createdAt) >= fromMs);
+    }
+    if (filters.to) {
+      const toMs = Date.parse(`${filters.to}T23:59:59.999Z`);
+      if (Number.isFinite(toMs)) events = events.filter((e) => Date.parse(e.createdAt) <= toMs);
+    }
+    const offset = Math.max(0, Number(filters.offset || 0));
     const limit = Math.min(200, Number(filters.limit || 80));
-    return clone(events.slice(0, limit));
+    return clone(events.slice(offset, offset + limit));
   }
 
   async recordTelemetry(event) {

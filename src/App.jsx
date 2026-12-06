@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion, MotionConfig } from 'framer-motion';
+import { WifiOff } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext.jsx';
 import { ToastProvider, useToast } from './context/ToastContext.jsx';
 import { RouterProvider, useRouter } from './router/RouterContext.jsx';
 import { apiRequest } from './services/apiClient.js';
+import { isPartnerRole, resolvePersonaRoute } from './utils/personaRouting.js';
+import { ErrorBoundary } from './components/ErrorBoundary.jsx';
 import { InteractiveAura } from './components/InteractiveAura.jsx';
 import { Navbar } from './components/Navbar.jsx';
 import { AuthPage } from './pages/AuthPage.jsx';
 import { DashboardPage } from './pages/DashboardPage.jsx';
-import { RoomsPage } from './pages/RoomsPage.jsx';
 import { BookingsPage } from './pages/BookingsPage.jsx';
 import { OperationsPage } from './pages/OperationsPage.jsx';
 import { AnalyticsPage } from './pages/AnalyticsPage.jsx';
@@ -33,13 +35,13 @@ const DEFAULT_FILTERS = {
   maxPrice: '',
   facilities: [],
   availableOnly: false,
-  sortBy: 'price_asc'
+  sortBy: 'recommended'
 };
 
 function AppContent() {
-  const { user, loading: authLoading, refreshSession } = useAuth();
+  const { user, loading: authLoading, refreshSession, sessionExpiredNotice, clearSessionExpiredNotice } = useAuth();
   const { addToast } = useToast();
-  const { pathname, navigate } = useRouter();
+  const { pathname, search, navigate } = useRouter();
 
   const [hotels, setHotels] = useState([]);
   const [ownedHotels, setOwnedHotels] = useState([]);
@@ -51,71 +53,85 @@ function AppContent() {
   const [savedStays, setSavedStays] = useState([]);
   const [staysLoading, setStaysLoading] = useState(false);
   const [prefillBooking, setPrefillBooking] = useState(null);
+  const [isOffline, setIsOffline] = useState(typeof navigator !== 'undefined' ? !navigator.onLine : false);
+  const [networkError, setNetworkError] = useState('');
+
+  const isPartner = isPartnerRole(user?.role);
+
+  useEffect(() => {
+    const goOnline = () => setIsOffline(false);
+    const goOffline = () => setIsOffline(true);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (sessionExpiredNotice) {
+      addToast('Your session expired. Please sign in again.', { type: 'warning', title: 'Session Expired' });
+      clearSessionExpiredNotice();
+    }
+  }, [sessionExpiredNotice, addToast, clearSessionExpiredNotice]);
+
+  useEffect(() => {
+    if (authLoading) return;
+    const redirectTarget = resolvePersonaRoute(user?.role, pathname, search);
+    if (redirectTarget && redirectTarget !== `${pathname}${search}`) {
+      navigate(redirectTarget, { replace: true });
+    }
+  }, [authLoading, user, pathname, search, navigate]);
 
   const loadHotelsAndRooms = useCallback(async (activeFilters) => {
     if (!user) return;
     setRoomsLoading(true);
+    setNetworkError('');
     try {
-      const params = new URLSearchParams();
-      if (activeFilters.hotelId && activeFilters.hotelId !== 'ALL') {
-        params.set('hotelId', activeFilters.hotelId);
-      }
-      if (activeFilters.zone && activeFilters.zone !== 'ALL') {
-        params.set('zone', activeFilters.zone);
-      }
-      if (activeFilters.stayCategory && activeFilters.stayCategory !== 'ALL') {
-        params.set('stayCategory', activeFilters.stayCategory);
-      }
-      if (activeFilters.cityArea && activeFilters.cityArea !== 'ALL') {
-        params.set('cityArea', activeFilters.cityArea);
-      }
-      if (activeFilters.search) {
-        params.set('search', activeFilters.search);
-      }
-      if (activeFilters.checkIn && activeFilters.checkOut && activeFilters.checkOut > activeFilters.checkIn) {
-        params.set('checkIn', activeFilters.checkIn);
-        params.set('checkOut', activeFilters.checkOut);
-      }
-      if (activeFilters.roomType && activeFilters.roomType !== 'ALL') {
-        params.set('roomType', activeFilters.roomType);
-      }
-      if (activeFilters.minCapacity) {
-        params.set('minCapacity', activeFilters.minCapacity);
-      }
-      if (activeFilters.minPrice) {
-        params.set('minPrice', activeFilters.minPrice);
-      }
-      if (activeFilters.maxPrice) {
-        params.set('maxPrice', activeFilters.maxPrice);
-      }
-      if (activeFilters.facilities.length > 0) {
-        params.set('facilities', activeFilters.facilities.join(','));
-      }
-      if (activeFilters.availableOnly) {
-        params.set('includeUnavailable', 'false');
-      }
-      if (activeFilters.sortBy) {
-        params.set('sortBy', activeFilters.sortBy);
-      }
+      if (isPartner) {
+        const ownedRes = await apiRequest('/api/hotels/mine');
+        setOwnedHotels(ownedRes?.hotels || []);
+        setHotels(ownedRes?.hotels || []);
+        setRooms([]);
+      } else {
+        const params = new URLSearchParams();
+        if (activeFilters.hotelId && activeFilters.hotelId !== 'ALL') params.set('hotelId', activeFilters.hotelId);
+        if (activeFilters.zone && activeFilters.zone !== 'ALL') params.set('zone', activeFilters.zone);
+        if (activeFilters.stayCategory && activeFilters.stayCategory !== 'ALL') params.set('stayCategory', activeFilters.stayCategory);
+        if (activeFilters.cityArea && activeFilters.cityArea !== 'ALL') params.set('cityArea', activeFilters.cityArea);
+        if (activeFilters.search) params.set('search', activeFilters.search);
+        if (activeFilters.checkIn && activeFilters.checkOut && activeFilters.checkOut > activeFilters.checkIn) {
+          params.set('checkIn', activeFilters.checkIn);
+          params.set('checkOut', activeFilters.checkOut);
+        }
+        if (activeFilters.roomType && activeFilters.roomType !== 'ALL') params.set('roomType', activeFilters.roomType);
+        if (activeFilters.minCapacity) params.set('minCapacity', activeFilters.minCapacity);
+        if (activeFilters.minPrice) params.set('minPrice', activeFilters.minPrice);
+        if (activeFilters.maxPrice) params.set('maxPrice', activeFilters.maxPrice);
+        if (activeFilters.facilities.length > 0) params.set('facilities', activeFilters.facilities.join(','));
+        if (activeFilters.availableOnly) params.set('includeUnavailable', 'false');
+        if (activeFilters.sortBy && activeFilters.sortBy !== 'recommended') params.set('sortBy', activeFilters.sortBy);
 
-      const isElevated = user.role === 'staff' || user.role === 'admin';
-      const [hotelsRes, roomsRes, ownedRes] = await Promise.all([
-        apiRequest('/api/hotels'),
-        apiRequest(`/api/rooms?${params.toString()}`),
-        isElevated ? apiRequest('/api/hotels/mine') : Promise.resolve({ hotels: [] })
-      ]);
-      setHotels(hotelsRes.hotels || []);
-      setRooms(roomsRes.rooms || []);
-      setOwnedHotels(ownedRes?.hotels || []);
+        const [hotelsRes, roomsRes] = await Promise.all([
+          apiRequest('/api/hotels'),
+          apiRequest(`/api/rooms?${params.toString()}`)
+        ]);
+        setHotels(hotelsRes.hotels || []);
+        setRooms(roomsRes.rooms || []);
+      }
     } catch (err) {
+      if (err.isNetwork) {
+        setNetworkError(err.message);
+      }
       addToast(err.message, { type: 'error', title: 'Failed to Load Inventory' });
     } finally {
       setRoomsLoading(false);
     }
-  }, [user, addToast]);
+  }, [user, isPartner, addToast]);
 
   const loadUserStays = useCallback(async () => {
-    if (!user) {
+    if (!user || isPartner) {
       setReservations([]);
       setWaitlist([]);
       setSavedStays([]);
@@ -136,16 +152,7 @@ function AppContent() {
     } finally {
       setStaysLoading(false);
     }
-  }, [user, addToast]);
-
-  useEffect(() => {
-    if (!authLoading && !user && pathname !== '/auth') {
-      navigate('/auth', { replace: true });
-    }
-    if (!authLoading && user && (pathname === '/auth' || pathname === '/')) {
-      navigate('/dashboard', { replace: true });
-    }
-  }, [authLoading, user, pathname, navigate]);
+  }, [user, isPartner, addToast]);
 
   useEffect(() => {
     if (user) {
@@ -165,7 +172,7 @@ function AppContent() {
 
   const handleResetFilters = () => {
     setFilters(DEFAULT_FILTERS);
-    navigate('/rooms', { replace: true });
+    navigate('/dashboard', { replace: true });
   };
 
   const handleBookFromWaitlist = (entry) => {
@@ -179,7 +186,7 @@ function AppContent() {
       roomType: entry.roomType || 'ALL',
       availableOnly: false
     }));
-    navigate(`/rooms?hotelId=${encodeURIComponent(entry.hotelId)}`);
+    navigate(`/dashboard?hotelId=${encodeURIComponent(entry.hotelId)}`);
   };
 
   const handleBookAgain = (stay) => {
@@ -206,7 +213,7 @@ function AppContent() {
       guestsCount: stay.guestsCount || 2,
       specialRequests: stay.specialRequests || ''
     });
-    navigate(`/rooms?hotelId=${encodeURIComponent(stay.hotelId)}`);
+    navigate(`/dashboard?hotelId=${encodeURIComponent(stay.hotelId)}`);
   };
 
   const handleMutated = () => {
@@ -229,7 +236,18 @@ function AppContent() {
   }
 
   if (!user) {
-    return <AuthPage onAuthenticated={() => navigate('/dashboard', { replace: true })} />;
+    return (
+      <AuthPage
+        onAuthenticated={(loggedUser) =>
+          navigate(isPartnerRole(loggedUser?.role) ? '/operations' : '/dashboard', { replace: true })
+        }
+      />
+    );
+  }
+
+  const pendingRedirect = resolvePersonaRoute(user.role, pathname, search);
+  if (pendingRedirect) {
+    return null;
   }
 
   const waitlistNotifiedCount = waitlist.filter(
@@ -237,24 +255,14 @@ function AppContent() {
   ).length;
 
   const renderPage = () => {
-    if (pathname === '/rooms') {
-      return (
-        <RoomsPage
-          hotels={hotels}
-          rooms={rooms}
-          savedStays={savedStays}
-          loading={roomsLoading}
-          filters={filters}
-          prefillBooking={prefillBooking}
-          onClearPrefillBooking={() => setPrefillBooking(null)}
-          onUpdateFilters={handleUpdateFilters}
-          onResetFilters={handleResetFilters}
-          onBookingChanged={handleMutated}
-        />
-      );
+    if (isPartner) {
+      if (pathname === '/analytics') {
+        return <AnalyticsPage hotels={ownedHotels} onDataMutated={handleMutated} />;
+      }
+      return <OperationsPage hotels={ownedHotels} onDataMutated={handleMutated} />;
     }
 
-    if (pathname === '/bookings') {
+    if (pathname === '/my-stays' || pathname === '/bookings') {
       return (
         <BookingsPage
           reservations={reservations}
@@ -268,14 +276,6 @@ function AppContent() {
       );
     }
 
-    if (pathname === '/operations') {
-      return <OperationsPage hotels={user.role === 'admin' ? ownedHotels : hotels} onDataMutated={handleMutated} />;
-    }
-
-    if (pathname === '/analytics') {
-      return <AnalyticsPage hotels={user.role === 'admin' ? ownedHotels : hotels} onDataMutated={handleMutated} />;
-    }
-
     return (
       <DashboardPage
         hotels={hotels}
@@ -283,8 +283,12 @@ function AppContent() {
         reservations={reservations}
         savedStays={savedStays}
         filters={filters}
+        prefillBooking={prefillBooking}
+        onClearPrefillBooking={() => setPrefillBooking(null)}
         onUpdateFilters={handleUpdateFilters}
+        onResetFilters={handleResetFilters}
         onSelectRecommendation={handleBookAgain}
+        onBookingChanged={handleMutated}
         loading={roomsLoading}
       />
     );
@@ -294,14 +298,37 @@ function AppContent() {
     <div className="app-shell">
       <Navbar waitlistNotifiedCount={waitlistNotifiedCount} />
 
+      {(isOffline || networkError) && (
+        <div
+          role="status"
+          style={{
+            background: '#fff1f2',
+            borderBottom: '1px solid #fecdd3',
+            color: '#9f1239',
+            padding: '10px 16px',
+            fontSize: '0.84rem',
+            display: 'flex',
+            justifyContent: 'center',
+            alignItems: 'center',
+            gap: '8px'
+          }}
+        >
+          <WifiOff size={15} />
+          <span>{isOffline ? 'You appear offline. Actions require an active connection.' : networkError}</span>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => loadHotelsAndRooms(filters)}>
+            Retry
+          </button>
+        </div>
+      )}
+
       <main className="container main-content">
         <AnimatePresence mode="wait">
           <motion.div
-            key={pathname}
-            initial={{ opacity: 0, y: 14, scale: 0.992 }}
+            key={`${user.role}:${pathname}${isPartner ? search : ''}`}
+            initial={{ opacity: 0, y: 12, scale: 0.994 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -10, scale: 0.992 }}
-            transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
+            exit={{ opacity: 0, y: -8, scale: 0.994 }}
+            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
           >
             {renderPage()}
           </motion.div>
@@ -313,8 +340,8 @@ function AppContent() {
           className="container"
           style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '10px' }}
         >
-          <span>AetherStay Cloud • Smart Hotel Reservation System (CSA1502 Cloud Computing)</span>
-          <span>React Multi-Page App + Cloud Functions + Supabase (Auth & PostgreSQL) + MongoDB Inventory</span>
+          <span>AetherStay Cloud • Multi-Tenant SaaS Hospitality Platform</span>
+          <span>Strict Tenant Isolation • Supabase + MongoDB Atlas Hybrid Cloud</span>
         </div>
       </footer>
     </div>
@@ -323,13 +350,17 @@ function AppContent() {
 
 export default function App() {
   return (
-    <RouterProvider>
-      <InteractiveAura />
-      <ToastProvider>
-        <AuthProvider>
-          <AppContent />
-        </AuthProvider>
-      </ToastProvider>
-    </RouterProvider>
+    <MotionConfig reducedMotion="user">
+      <RouterProvider>
+        <InteractiveAura />
+        <ToastProvider>
+          <ErrorBoundary>
+            <AuthProvider>
+              <AppContent />
+            </AuthProvider>
+          </ErrorBoundary>
+        </ToastProvider>
+      </RouterProvider>
+    </MotionConfig>
   );
 }

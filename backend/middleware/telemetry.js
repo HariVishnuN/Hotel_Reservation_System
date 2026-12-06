@@ -4,8 +4,10 @@ export function telemetryMiddleware(getStore) {
     res.on('finish', () => {
       const latencyMs = Math.max(1, Math.round(performance.now() - start));
       const store = getStore();
-      const endpoint = `${req.baseUrl || ''}${req.path || ''}` || req.originalUrl;
-      const hotelId = req.query?.hotelId || req.body?.hotelId || req.params?.hotelId || null;
+      const rawEndpoint = `${req.baseUrl || ''}${req.path || ''}` || req.originalUrl;
+      const endpoint = rawEndpoint.split('?')[0].slice(0, 120);
+      const rawHotelId = req.query?.hotelId || req.body?.hotelId || req.params?.hotelId || null;
+      const hotelId = typeof rawHotelId === 'string' && rawHotelId !== 'ALL' ? rawHotelId.slice(0, 48) : null;
 
       let dataLayer = 'hybrid';
       if (endpoint.includes('/rooms')) {
@@ -15,7 +17,7 @@ export function telemetryMiddleware(getStore) {
       }
 
       store.recordTelemetry({
-        endpoint: endpoint.split('?')[0],
+        endpoint,
         method: req.method,
         statusCode: res.statusCode,
         latencyMs,

@@ -70,6 +70,11 @@ ALTER TABLE public.hotels DROP CONSTRAINT IF EXISTS hotels_stay_category_check;
 ALTER TABLE public.hotels ADD COLUMN IF NOT EXISTS owner_id TEXT DEFAULT 'usr-seed-admin';
 ALTER TABLE public.hotels ADD COLUMN IF NOT EXISTS owner_email TEXT DEFAULT 'admin@aetherstay.cloud';
 ALTER TABLE public.hotels ADD COLUMN IF NOT EXISTS yield_autopilot JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE public.hotels ADD COLUMN IF NOT EXISTS hero_image_url TEXT DEFAULT '';
+ALTER TABLE public.hotels ADD COLUMN IF NOT EXISTS check_in_time TEXT DEFAULT '14:00';
+ALTER TABLE public.hotels ADD COLUMN IF NOT EXISTS check_out_time TEXT DEFAULT '11:00';
+ALTER TABLE public.hotels ADD COLUMN IF NOT EXISTS published_status TEXT DEFAULT 'published';
+ALTER TABLE IF EXISTS public.reservations ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
 
 CREATE TABLE IF NOT EXISTS public.reservations (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

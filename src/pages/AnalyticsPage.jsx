@@ -531,7 +531,7 @@ export function AnalyticsPage({ hotels, onDataMutated }) {
       <CreateHotelModal
         isOpen={hotelModalOpen}
         onClose={() => setHotelModalOpen(false)}
-        onCreated={(createdHotel) => {
+        onSaved={(createdHotel) => {
           setHotelScope(createdHotel.hotelId);
           loadAnalyticsData();
           onDataMutated();

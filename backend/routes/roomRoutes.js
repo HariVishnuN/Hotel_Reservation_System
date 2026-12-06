@@ -6,6 +6,7 @@ import { calculateNights, datesOverlap } from '../utils/dates.js';
 import { buildStayPriceBreakdown, computeDemandPulse, computeDynamicPricing } from '../utils/pricing.js';
 import { calculateHotelOccupancy } from '../services/hotelAnalyticsService.js';
 import { assertHotelOwnership, resolveAdminHotelScope } from '../utils/ownership.js';
+import { AppError, sendError } from '../utils/errors.js';
 import { createRoomSchema, roomSearchQuerySchema, updateRoomSchema } from '../validators/schemas.js';
 
 export const roomRouter = Router();
@@ -14,22 +15,22 @@ roomRouter.get('/', authenticate({ optional: true }), async (req, res, next) => 
   try {
     const parsed = roomSearchQuerySchema.safeParse(req.query);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Invalid search filters.', details: parsed.error.flatten() });
+      return sendError(res, 400, 'INVALID_SEARCH_FILTERS', 'Invalid search filters.', parsed.error.flatten());
     }
 
     const q = parsed.data;
     if ((q.checkIn && !q.checkOut) || (!q.checkIn && q.checkOut)) {
-      return res.status(400).json({ error: 'Provide both checkIn and checkOut dates together.' });
+      return sendError(res, 400, 'INVALID_DATE_RANGE', 'Provide both checkIn and checkOut dates together.');
     }
 
     let nights = 0;
     if (q.checkIn && q.checkOut) {
       nights = calculateNights(q.checkIn, q.checkOut);
       if (nights <= 0) {
-        return res.status(400).json({ error: 'checkOut date must be after checkIn date.' });
+        return sendError(res, 400, 'INVALID_DATE_RANGE', 'checkOut date must be after checkIn date.');
       }
       if (nights > 60) {
-        return res.status(400).json({ error: 'Maximum online booking window is 60 nights.' });
+        return sendError(res, 400, 'MAX_NIGHTS_EXCEEDED', 'Maximum online booking window is 60 nights.');
       }
     }
 
@@ -38,6 +39,9 @@ roomRouter.get('/', authenticate({ optional: true }), async (req, res, next) => 
       : [];
 
     const store = getDataStore();
+    if (q.scope === 'mine' && !req.user) {
+      return sendError(res, 401, 'UNAUTHORIZED', 'Authentication required for scoped room listing.');
+    }
     const scopeInfo = q.scope === 'mine' && req.user?.role === 'admin'
       ? await resolveAdminHotelScope(store, req.user, q.hotelId)
       : { isAdminScoped: false, hotelIds: null };
@@ -165,6 +169,16 @@ roomRouter.get('/', authenticate({ optional: true }), async (req, res, next) => 
       };
     });
 
+    const isOwnerView = q.scope === 'mine';
+    enriched = enriched.filter((r) => {
+      const parentHotel = hotelMap.get(r.hotelId);
+      if (!isOwnerView) {
+        if ((parentHotel?.publishedStatus || 'published') === 'draft') return false;
+        if (r.roomStatus === 'Maintenance' && q.status !== 'Maintenance') return false;
+      }
+      return true;
+    });
+
     if (q.zone && q.zone !== 'ALL') {
       const targetZone = q.zone.toLowerCase();
       enriched = enriched.filter((r) => (r.zone || r.hotelZone || '').toLowerCase() === targetZone);
@@ -235,7 +249,7 @@ roomRouter.post('/:hotelId/:roomId/view', authenticate({ optional: true }), asyn
     const { hotelId, roomId } = req.params;
     const room = await store.getRoom(hotelId, roomId);
     if (!room) {
-      return res.status(404).json({ error: `Room ${roomId} not found at ${hotelId}.` });
+      return sendError(res, 404, 'ROOM_NOT_FOUND', `Room ${roomId} not found at ${hotelId}.`);
     }
     const event = await store.recordActivityEvent({
       hotelId,
@@ -244,7 +258,7 @@ roomRouter.post('/:hotelId/:roomId/view', authenticate({ optional: true }), asyn
       roomNumber: room.roomId,
       guestId: req.user?.id || '',
       guestName: req.user?.fullName || 'Guest Browser',
-      guestEmail: req.user?.email || '',
+      guestEmail: '',
       eventType: 'ROOM_VIEWED',
       summary: `Viewed ${room.roomType} ${room.roomId} (₹${room.pricePerNight}/nt)`,
       amount: room.pricePerNight
@@ -255,11 +269,70 @@ roomRouter.post('/:hotelId/:roomId/view', authenticate({ optional: true }), asyn
   }
 });
 
+async function performRoomUpdate({ store, user, hotelId, roomId, data, ipAddress }) {
+  await assertHotelOwnership(store, user, hotelId);
+  const updated = await store.updateRoom(hotelId, roomId, data);
+  await store.evaluateSavedStayAlerts?.(updated);
+  await store.appendAuditLog({
+    actorId: user.id,
+    actorEmail: user.email,
+    actorRole: user.role,
+    action: 'ROOM_UPDATED',
+    entityType: 'room',
+    entityId: `${updated.hotelId}:${updated.roomId}`,
+    hotelId: updated.hotelId,
+    metadata: data,
+    ipAddress
+  });
+  return updated;
+}
+
+async function performRoomDelete({ store, user, hotelId, roomId, ipAddress }) {
+  await assertHotelOwnership(store, user, hotelId);
+  const deleted = await store.deleteRoom(hotelId, roomId);
+  await store.appendAuditLog({
+    actorId: user.id,
+    actorEmail: user.email,
+    actorRole: user.role,
+    action: 'ROOM_DELETED',
+    entityType: 'room',
+    entityId: `${deleted.hotelId}:${deleted.roomId}`,
+    hotelId: deleted.hotelId,
+    metadata: { roomType: deleted.roomType },
+    ipAddress
+  });
+  return deleted;
+}
+
+async function resolveSingleOwnedRoomHotelId({ store, user, roomId, explicitHotelId }) {
+  if (explicitHotelId) {
+    return explicitHotelId;
+  }
+  const allMatches = await store.findRoomsByRoomId(roomId);
+  if (allMatches.length === 0) {
+    throw new AppError(404, `Room ${roomId} not found.`, 'ROOM_NOT_FOUND');
+  }
+  if (user.role === 'admin') {
+    const ownedMatches = allMatches.filter((r) => r.ownerId === user.id);
+    if (ownedMatches.length === 0) {
+      throw new AppError(403, 'You can only view or manage properties that you own.', 'FORBIDDEN_PROPERTY_OWNER');
+    }
+    if (ownedMatches.length > 1) {
+      throw new AppError(409, `Multiple owned hotels contain room ${roomId}; specify hotelId.`, 'AMBIGUOUS_ROOM_ID');
+    }
+    return ownedMatches[0].hotelId;
+  }
+  if (allMatches.length > 1) {
+    throw new AppError(409, `Multiple hotels contain room ${roomId}; specify hotelId.`, 'AMBIGUOUS_ROOM_ID');
+  }
+  return allMatches[0].hotelId;
+}
+
 roomRouter.post('/', authenticate(), requireRole('staff', 'admin'), async (req, res, next) => {
   try {
     const parsed = createRoomSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Invalid room inventory data.', details: parsed.error.flatten() });
+      return sendError(res, 400, 'INVALID_ROOM_DATA', 'Invalid room inventory data.', parsed.error.flatten());
     }
     const store = getDataStore();
     await assertHotelOwnership(store, req.user, parsed.data.hotelId);
@@ -285,25 +358,30 @@ roomRouter.post('/', authenticate(), requireRole('staff', 'admin'), async (req, 
   }
 });
 
-roomRouter.patch('/:hotelId/:roomId', authenticate(), requireRole('staff', 'admin'), async (req, res, next) => {
+roomRouter.patch('/:roomId', authenticate(), requireRole('staff', 'admin'), async (req, res, next) => {
   try {
     const parsed = updateRoomSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Invalid room update payload.', details: parsed.error.flatten() });
+      return sendError(res, 400, 'INVALID_ROOM_UPDATE', 'Invalid room update payload.', parsed.error.flatten());
     }
     const store = getDataStore();
-    await assertHotelOwnership(store, req.user, req.params.hotelId);
-    const updated = await store.updateRoom(req.params.hotelId, req.params.roomId, parsed.data);
-    await store.evaluateSavedStayAlerts?.(updated);
-    await store.appendAuditLog({
-      actorId: req.user.id,
-      actorEmail: req.user.email,
-      actorRole: req.user.role,
-      action: 'ROOM_UPDATED',
-      entityType: 'room',
-      entityId: `${updated.hotelId}:${updated.roomId}`,
-      hotelId: updated.hotelId,
-      metadata: parsed.data,
+    const explicitHotelId = typeof req.query.hotelId === 'string'
+      ? req.query.hotelId
+      : typeof req.body?.hotelId === 'string'
+        ? req.body.hotelId
+        : null;
+    const hotelId = await resolveSingleOwnedRoomHotelId({
+      store,
+      user: req.user,
+      roomId: req.params.roomId,
+      explicitHotelId
+    });
+    const updated = await performRoomUpdate({
+      store,
+      user: req.user,
+      hotelId,
+      roomId: req.params.roomId.toUpperCase(),
+      data: parsed.data,
       ipAddress: req.ip
     });
     return res.json({ room: updated });
@@ -312,20 +390,58 @@ roomRouter.patch('/:hotelId/:roomId', authenticate(), requireRole('staff', 'admi
   }
 });
 
+roomRouter.patch('/:hotelId/:roomId', authenticate(), requireRole('staff', 'admin'), async (req, res, next) => {
+  try {
+    const parsed = updateRoomSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return sendError(res, 400, 'INVALID_ROOM_UPDATE', 'Invalid room update payload.', parsed.error.flatten());
+    }
+    const store = getDataStore();
+    const updated = await performRoomUpdate({
+      store,
+      user: req.user,
+      hotelId: req.params.hotelId,
+      roomId: req.params.roomId,
+      data: parsed.data,
+      ipAddress: req.ip
+    });
+    return res.json({ room: updated });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+roomRouter.delete('/:roomId', authenticate(), requireRole('admin'), async (req, res, next) => {
+  try {
+    const store = getDataStore();
+    const explicitHotelId = typeof req.query.hotelId === 'string' ? req.query.hotelId : null;
+    const hotelId = await resolveSingleOwnedRoomHotelId({
+      store,
+      user: req.user,
+      roomId: req.params.roomId,
+      explicitHotelId
+    });
+    const deleted = await performRoomDelete({
+      store,
+      user: req.user,
+      hotelId,
+      roomId: req.params.roomId.toUpperCase(),
+      ipAddress: req.ip
+    });
+    return res.json({ deleted });
+  } catch (err) {
+    return next(err);
+  }
+});
+
 roomRouter.delete('/:hotelId/:roomId', authenticate(), requireRole('admin'), async (req, res, next) => {
   try {
     const store = getDataStore();
-    await assertHotelOwnership(store, req.user, req.params.hotelId);
-    const deleted = await store.deleteRoom(req.params.hotelId, req.params.roomId);
-    await store.appendAuditLog({
-      actorId: req.user.id,
-      actorEmail: req.user.email,
-      actorRole: req.user.role,
-      action: 'ROOM_DELETED',
-      entityType: 'room',
-      entityId: `${deleted.hotelId}:${deleted.roomId}`,
-      hotelId: deleted.hotelId,
-      metadata: { roomType: deleted.roomType },
+    const deleted = await performRoomDelete({
+      store,
+      user: req.user,
+      hotelId: req.params.hotelId,
+      roomId: req.params.roomId,
       ipAddress: req.ip
     });
     return res.json({ deleted });

@@ -3,6 +3,7 @@ import { getDataStore } from '../store/index.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { buildAnalyticsReport } from '../services/hotelAnalyticsService.js';
 import { resolveAdminHotelScope } from '../utils/ownership.js';
+import { sendError } from '../utils/errors.js';
 import { activityQuerySchema } from '../validators/schemas.js';
 
 export const analyticsRouter = Router();
@@ -119,33 +120,45 @@ analyticsRouter.get('/admin/activity', authenticate(), requireRole('staff', 'adm
   try {
     const parsed = activityQuerySchema.safeParse(req.query);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Invalid activity query parameters.', details: parsed.error.flatten() });
+      return sendError(res, 400, 'INVALID_ACTIVITY_QUERY', 'Invalid activity query parameters.', parsed.error.flatten());
     }
 
     const store = getDataStore();
     const hotelId = parsed.data.hotelId || 'ALL';
     const scopeInfo = await resolveAdminHotelScope(store, req.user, hotelId);
+    const limit = parsed.data.limit || 50;
+    const offset = parsed.data.offset || 0;
 
     const baseFilter = {
       ownerId: scopeInfo.isAdminScoped ? req.user.id : undefined,
       hotelIds: scopeInfo.isAdminScoped ? scopeInfo.hotelIds : undefined,
-      hotelId
+      hotelId,
+      from: parsed.data.from,
+      to: parsed.data.to
     };
 
-    const [events, funnelEvents] = await Promise.all([
+    const [events, allFilteredEvents, funnelEvents] = await Promise.all([
       store.listActivityEvents({
         ...baseFilter,
         eventType: parsed.data.eventType || 'ALL',
-        limit: parsed.data.limit || 80
+        offset,
+        limit
       }),
       store.listActivityEvents({
         ...baseFilter,
+        eventType: parsed.data.eventType || 'ALL',
+        offset: 0,
+        limit: 200
+      }),
+      store.listActivityEvents({
+        ...baseFilter,
+        offset: 0,
         limit: 200
       })
     ]);
 
     const funnel = {
-      views: funnelEvents.filter((e) => e.eventType === 'ROOM_VIEWED').length,
+      views: funnelEvents.filter((e) => e.eventType === 'ROOM_VIEWED' || e.eventType === 'HOTEL_VIEWED').length,
       conciergeMatches: funnelEvents.filter((e) => e.eventType === 'CONCIERGE_MATCHED').length,
       bookings: funnelEvents.filter((e) => e.eventType === 'BOOKING_CREATED').length,
       checkIns: funnelEvents.filter((e) => e.eventType === 'EXPRESS_CHECKIN_VERIFIED').length,
@@ -156,6 +169,10 @@ analyticsRouter.get('/admin/activity', authenticate(), requireRole('staff', 'adm
 
     return res.json({
       events,
+      total: allFilteredEvents.length,
+      offset,
+      limit,
+      lastUpdatedAt: new Date().toISOString(),
       funnel,
       ownedHotelsCount: scopeInfo.ownedHotels ? scopeInfo.ownedHotels.length : null
     });

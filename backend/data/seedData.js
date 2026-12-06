@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { addDaysIso, todayIsoUtc } from '../utils/dates.js';
 import { DEFAULT_YIELD_AUTOPILOT } from '../utils/pricing.js';
+import { normalizeHousekeepingStatus } from '../validators/schemas.js';
 
 const DATASET_PATH = path.resolve(process.cwd(), 'mongodb', 'dataset.json');
 const rawDataset = JSON.parse(fs.readFileSync(DATASET_PATH, 'utf8'));
@@ -13,6 +14,10 @@ export const DEFAULT_DEMO_OWNER_EMAIL = 'admin@aetherstay.cloud';
 export const DATASET_VERSION = rawDataset.datasetVersion;
 export const SEED_HOTELS = rawDataset.hotels.map((hotel) => ({
   ...hotel,
+  heroImageUrl: hotel.heroImageUrl || '',
+  checkInTime: hotel.checkInTime || '14:00',
+  checkOutTime: hotel.checkOutTime || '11:00',
+  publishedStatus: hotel.publishedStatus || 'published',
   ownerId: hotel.ownerId || DEFAULT_DEMO_OWNER_ID,
   ownerEmail: hotel.ownerEmail || DEFAULT_DEMO_OWNER_EMAIL,
   yieldAutopilot: hotel.yieldAutopilot || { ...DEFAULT_YIELD_AUTOPILOT }
@@ -31,6 +36,8 @@ export const SEED_ROOMS = rawDataset.rooms.map((room) => {
   return {
     ...room,
     ownerId: room.ownerId || hotelOwnerLookup.get(room.hotelId) || DEFAULT_DEMO_OWNER_ID,
+    housekeepingStatus: normalizeHousekeepingStatus(room.housekeepingStatus || 'Clean'),
+    maintenanceNote: room.maintenanceNote || '',
     pricePerNight: room.pricesPerNight,
     pricesPerNight: room.pricesPerNight,
     effectivePricePerNight: room.pricesPerNight,

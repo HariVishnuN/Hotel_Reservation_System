@@ -3,6 +3,7 @@ import { config } from '../config/env.js';
 import { getDataStore } from '../store/index.js';
 import { authenticate, issueEmulatorToken } from '../middleware/auth.js';
 import { computeLoyaltySummary } from '../services/loyaltyService.js';
+import { sendError } from '../utils/errors.js';
 import { authLoginSchema, authSignupSchema, resendOtpSchema, verifyOtpSchema } from '../validators/schemas.js';
 
 export const authRouter = Router();
@@ -34,21 +35,25 @@ authRouter.post('/signup', async (req, res, next) => {
   try {
     const parsed = authSignupSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Invalid signup details.', details: parsed.error.flatten() });
+      return sendError(res, 400, 'INVALID_SIGNUP', 'Invalid signup details.', parsed.error.flatten());
     }
 
     const { accessCode, ...signupPayload } = parsed.data;
     if (signupPayload.role === 'admin' && config.roleAccessCodes.admin && accessCode !== config.roleAccessCodes.admin) {
-      return res.status(403).json({
-        error: 'Invalid Admin access code. Enter the organization Admin registration code.',
-        code: 'INVALID_ACCESS_CODE'
-      });
+      return sendError(
+        res,
+        403,
+        'INVALID_ACCESS_CODE',
+        'Invalid Admin access code. Enter the organization Admin registration code.'
+      );
     }
     if (signupPayload.role === 'staff' && config.roleAccessCodes.staff && accessCode !== config.roleAccessCodes.staff) {
-      return res.status(403).json({
-        error: 'Invalid Staff access code. Enter the organization Staff registration code.',
-        code: 'INVALID_ACCESS_CODE'
-      });
+      return sendError(
+        res,
+        403,
+        'INVALID_ACCESS_CODE',
+        'Invalid Staff access code. Enter the organization Staff registration code.'
+      );
     }
 
     const store = getDataStore();
@@ -94,7 +99,7 @@ authRouter.post('/login-otp', async (req, res, next) => {
   try {
     const parsed = resendOtpSchema.safeParse({ ...req.body, purpose: 'login' });
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Provide a valid email address.' });
+      return sendError(res, 400, 'INVALID_EMAIL', 'Provide a valid email address.');
     }
 
     const store = getDataStore();
@@ -114,7 +119,7 @@ authRouter.post('/verify-otp', async (req, res, next) => {
   try {
     const parsed = verifyOtpSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Enter a valid email and 6-digit OTP code.', details: parsed.error.flatten() });
+      return sendError(res, 400, 'INVALID_OTP_PAYLOAD', 'Enter a valid email and 6-digit OTP code.', parsed.error.flatten());
     }
 
     const store = getDataStore();
@@ -155,7 +160,7 @@ authRouter.post('/resend-otp', async (req, res, next) => {
   try {
     const parsed = resendOtpSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Provide a valid email address.' });
+      return sendError(res, 400, 'INVALID_EMAIL', 'Provide a valid email address.');
     }
 
     const store = getDataStore();
@@ -185,7 +190,7 @@ authRouter.post('/login', async (req, res, next) => {
   try {
     const parsed = authLoginSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Invalid login credentials format.', details: parsed.error.flatten() });
+      return sendError(res, 400, 'INVALID_CREDENTIALS_FORMAT', 'Invalid login credentials format.', parsed.error.flatten());
     }
 
     const store = getDataStore();
